@@ -1,0 +1,28 @@
+78098b89c88a74ebe8c20117b8754620
+::res://::1796456127
+camera_2d.gd::GDScript::3394514254338444652::1796055464::0::1::::<>Camera2D<><>0<>0<><>::
+icon.svg::CompressedTexture2D::2890179368668380527::1795918199::1795918211::1::::<><><>0<>0<>8f04999f63fcbdcb978c2a95156eedef<>res://.godot/imported/icon.svg-218a8f2b3041327d8a5756f3a245f83b.ctex::
+map.tscn::PackedScene::2349590163511295064::1796454956::0::1::::<><><>0<>0<><>::uid://djqov4sjhijrj::::res://graphics/Tileset/Tilemap_color1.png<>uid://ocm10kgdds7p::::res://selection.gd<>uid://crtf4xi71t3ci::::res://player1.tscn<>uid://bomlfh253oopg::::res://camera_2d.gd<>uid://byj54m0xg654v::::res://graphics/buildings/Tower.png<>uid://um8qaramegxo::::res://towerset.gd<>res://tower_panel.tscn
+player1.tscn::PackedScene::6005631481431908852::1796030210::0::1::::<><><>0<>0<><>::uid://bcutxnwvneutm::::res://graphics/player/Archer_Run.png<>uid://m5rmf7jsvvnl::::res://player_1.gd<>uid://dwxj5y4psvf5q::::res://graphics/player/Archer_Idle.png
+player_1.gd::GDScript::905251387166385537::1796057874::0::1::::<>CharacterBody2D<><>0<>0<><>::
+selection.gd::GDScript::987548929803856927::1796455117::0::1::::<>Node2D<><>0<>0<><>::
+tower.gd::GDScript::2453678483418043801::1796455004::0::1::::<>StaticBody2D<><>0<>0<><>::
+tower.tscn::PackedScene::5533522077832956109::1796116588::0::1::::<><><>0<>0<><>::uid://byj54m0xg654v::::res://graphics/buildings/Tower.png<>uid://ba7tyxoak2is4::::res://tower.gd
+towerset.gd::GDScript::1430581665551012692::1796116588::0::1::::<>TileMapLayer<><>0<>0<><>::
+tower_panel.gd::GDScript::5336369433889455715::1796455004::0::1::::<>PanelContainer<><>0<>0<><>::
+tower_panel.tscn::PackedScene::-1::1796455004::0::1::::<><><>0<>0<><>::res://tower_panel.gd
+::res://graphics/::1796059134
+::res://graphics/buildings/::1796059138
+Tower.png::CompressedTexture2D::4091406298553251167::1795957138::1796059138::1::::<><><>0<>0<>41c2e8ee21766192d22da73c778ccbd1<>res://.godot/imported/Tower.png-db26a7043013e14b1dccaf5e3b4d38a0.ctex::
+::res://graphics/player/::1795966916
+Archer_Idle.png::CompressedTexture2D::8751498632277584648::1795957151::1795966916::1::::<><><>0<>0<>4b59357a33a6414ecaaeec3aa9888a18<>res://.godot/imported/Archer_Idle.png-67b95f849f5d7240a44ef63e05659aef.ctex::
+Archer_Run.png::CompressedTexture2D::2569281339933683058::1795957151::1795966391::1::::<><><>0<>0<>42d197dc7eff8193683bbadffbca030c<>res://.godot/imported/Archer_Run.png-b8923eb07ca50ffa4f42cb206d1048ca.ctex::
+::res://graphics/Tileset/::1796028937
+Shadow.png::CompressedTexture2D::4224624746937468020::1795957156::1796028937::1::::<><><>0<>0<>afcfccb0052f9781064f5fbf0fd995b1<>res://.godot/imported/Shadow.png-ac8fb401ff94e65ddbd97cf2f29c4ad9.ctex::
+Tilemap_color1.png::CompressedTexture2D::7824880778859516607::1795957156::1796028937::1::::<><><>0<>0<>34e13b6a46f977f398a54461b685274b<>res://.godot/imported/Tilemap_color1.png-393863c233a08488f041c6d048aa77e8.ctex::
+Tilemap_color2.png::CompressedTexture2D::5811019355252361697::1795957156::1796028937::1::::<><><>0<>0<>87636b4624380963328a0608d8793ff0<>res://.godot/imported/Tilemap_color2.png-0f576a411ccf90f29f0b02942967ebf0.ctex::
+Tilemap_color3.png::CompressedTexture2D::5421237503213904863::1795957156::1796028937::1::::<><><>0<>0<>65c5efc3c1e57cfcd17195f17abfa5e6<>res://.godot/imported/Tilemap_color3.png-45f1bc5736a13299a49eb066d457d36a.ctex::
+Tilemap_color4.png::CompressedTexture2D::4106406777223600092::1795957156::1796028937::1::::<><><>0<>0<>0499f880f391ea3ccba6377c92d4e59f<>res://.godot/imported/Tilemap_color4.png-5453c474928b24731826cf4db199f0f8.ctex::
+Tilemap_color5.png::CompressedTexture2D::4357655680234590989::1795957156::1796028937::1::::<><><>0<>0<>c133b1150d15d4cfbab0d6c9c3d14c36<>res://.godot/imported/Tilemap_color5.png-30e73da9fd4f2fac6cb6ec4a61af2c80.ctex::
+Water Background color.png::CompressedTexture2D::7130748434207313949::1795957156::1796028937::1::::<><><>0<>0<>c9f85d5968f1eba0d41d45c71e6c181c<>res://.godot/imported/Water Background color.png-d3a247554b616bd84885e5d5c76aeb12.ctex::
+Water Foam.png::CompressedTexture2D::4451229094393638545::1795957156::1796028937::1::::<><><>0<>0<>2c02f976875edc2a24fee62630344021<>res://.godot/imported/Water Foam.png-cc276a3877152a6e494ff628434bc8af.ctex::

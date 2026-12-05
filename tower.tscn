@@ -1,0 +1,26 @@
+[gd_scene format=3 uid="uid://ck3qkg8winoi4"]
+
+[ext_resource type="Texture2D" uid="uid://byj54m0xg654v" path="res://graphics/buildings/Tower.png" id="1_k1sas"]
+[ext_resource type="Script" uid="uid://ba7tyxoak2is4" path="res://tower.gd" id="1_vedim"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_8d0q5"]
+size = Vector2(101, 79)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_savtu"]
+size = Vector2(118, 178)
+
+[node name="tower" type="StaticBody2D" unique_id=1443018376]
+script = ExtResource("1_vedim")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1761419255]
+position = Vector2(0.5, 56.5)
+shape = SubResource("RectangleShape2D_8d0q5")
+
+[node name="Sprite2D" type="Sprite2D" parent="." unique_id=501811869]
+texture = ExtResource("1_k1sas")
+
+[node name="Area2D" type="Area2D" parent="." unique_id=718856144]
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D" unique_id=1402513357]
+position = Vector2(0, 8)
+shape = SubResource("RectangleShape2D_savtu")
