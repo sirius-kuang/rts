@@ -39,8 +39,14 @@ signal changed(value: float, max_value: float)
 
 
 func _ready() -> void:
-	_apply_zoom_scale()
+	_sync_zoom_scale()
 	_refresh()
+
+
+func _process(_delta: float) -> void:
+	# 相机 zoom 会被 tween 动画改变，所以每帧校正一次：
+	# 保证所有血条在任何缩放、任何生成时刻下都是同一个屏幕尺寸。
+	_sync_zoom_scale()
 
 
 # ---------- 对外接口 ----------
@@ -64,10 +70,13 @@ func ratio() -> float:
 # ---------- 内部 ----------
 
 ## 抵消相机缩放，让血条在任何缩放下都是同样的屏幕大小
-func _apply_zoom_scale() -> void:
+func _sync_zoom_scale() -> void:
 	var cam := get_viewport().get_camera_2d()
-	if cam != null and cam.zoom.x > 0.0:
-		scale = Vector2.ONE / cam.zoom.x
+	if cam == null or cam.zoom.x <= 0.0:
+		return
+	var want: float = 1.0 / cam.zoom.x
+	if not is_equal_approx(scale.x, want):
+		scale = Vector2(want, want)
 
 
 func _refresh() -> void:
