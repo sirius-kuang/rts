@@ -119,10 +119,12 @@ var _in_water := false
 var _walk_fx_timer := 0.0
 
 @onready var _sprite: AnimatedSprite2D = $AnimatedSprite2D
+@onready var _health_bar = get_node_or_null("HealthBar")
 
 
 func _ready() -> void:
 	hp = max_hp
+	_update_health_bar()
 	gravity_scale = 0.0
 	lock_rotation = true
 	linear_damp = 0.0
@@ -283,8 +285,15 @@ func stop_orders() -> void:
 
 func take_damage(amount: float) -> void:
 	hp -= amount
+	_update_health_bar()
 	if hp <= 0.0:
 		_die()
+
+
+## 把当前血量同步到头顶血条。血条是可选的，没有这个子节点就跳过。
+func _update_health_bar() -> void:
+	if _health_bar != null:
+		_health_bar.set_health(hp, max_hp)
 
 
 # ---------- 主循环 ----------

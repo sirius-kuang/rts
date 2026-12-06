@@ -98,6 +98,15 @@ func store(unit: Node2D) -> bool:
 	return true
 
 
+## 放出指定单位（供塔顶图标点击使用）。
+## 只负责把单位从"被收容"状态恢复到场上的门口，之后由调用方自己下 walk_out/move_to。
+func release(unit: Node2D) -> bool:
+	var idx := units.find(unit)
+	if idx < 0:
+		return false
+	return _release_one(idx) != null
+
+
 func release_all() -> void:
 	if units.is_empty():
 		return
