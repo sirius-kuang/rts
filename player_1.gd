@@ -32,8 +32,8 @@ const WATER_SPEED_FACTOR := 0.55
 const WATER_SINK := 16.0
 const WATER_CLIP_LOCAL_Y := 18.0
 const WATER_SINK_SHADER := preload("res://water_sink.gdshader")
-const DUST_TEXTURE := preload("res://Tiny Swords (Free Pack)/Particle FX/Dust_01.png")
-const WATER_SPLASH_TEXTURE := preload("res://Tiny Swords (Free Pack)/Particle FX/Water Splash.png")
+const DUST_TEXTURE := preload("res://graphics/particles/Dust_01.png")
+const WATER_SPLASH_TEXTURE := preload("res://graphics/particles/Water Splash.png")
 
 static var _dust_frames: SpriteFrames
 static var _ripple_texture: AtlasTexture
