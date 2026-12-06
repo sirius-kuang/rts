@@ -24,3 +24,6 @@ texture = ExtResource("1_k1sas")
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D" unique_id=1402513357]
 position = Vector2(0, 8)
 shape = SubResource("RectangleShape2D_savtu")
+
+[node name="Icons" type="Node2D" parent="."]
+position = Vector2(0, -140)

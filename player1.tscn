@@ -3,6 +3,7 @@
 [ext_resource type="Texture2D" uid="uid://bcutxnwvneutm" path="res://graphics/player/Archer_Run.png" id="1_ng0wg"]
 [ext_resource type="Script" uid="uid://m5rmf7jsvvnl" path="res://player_1.gd" id="1_ytgb6"]
 [ext_resource type="Texture2D" uid="uid://dwxj5y4psvf5q" path="res://graphics/player/Archer_Idle.png" id="3_3pafw"]
+[ext_resource type="PackedScene" path="res://health_bar.tscn" id="4_hp"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_pqb02"]
 atlas = ExtResource("1_ng0wg")
@@ -104,3 +105,6 @@ flip_h = true
 [node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1018570968]
 position = Vector2(4.5, -5)
 shape = SubResource("RectangleShape2D_8d0q5")
+
+[node name="HealthBar" parent="." instance=ExtResource("4_hp")]
+position = Vector2(2.5, -96)

@@ -19,49 +19,10 @@ theme_override_constants/separation = 6
 
 [node name="Title" type="Label" parent="Margin/VBox" unique_id=76767471]
 layout_mode = 2
-text = "塔"
+text = "训练"
 
 [node name="SepA" type="HSeparator" parent="Margin/VBox" unique_id=1364936205]
 layout_mode = 2
-
-[node name="Count" type="Label" parent="Margin/VBox" unique_id=1051457044]
-layout_mode = 2
-text = "驻军 0 / 3"
-
-[node name="Slots" type="VBoxContainer" parent="Margin/VBox" unique_id=2081035240]
-layout_mode = 2
-theme_override_constants/separation = 2
-
-[node name="Slot1" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=1540920300]
-visible = false
-layout_mode = 2
-
-[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot1" unique_id=967628536]
-layout_mode = 2
-text = "单位 1"
-
-[node name="Slot2" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=74320567]
-visible = false
-layout_mode = 2
-
-[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot2" unique_id=102164308]
-layout_mode = 2
-text = "单位 2"
-
-[node name="Slot3" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=1381016191]
-visible = false
-layout_mode = 2
-
-[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot3" unique_id=1473816900]
-layout_mode = 2
-text = "单位 3"
-
-[node name="SepB" type="HSeparator" parent="Margin/VBox" unique_id=1411666772]
-layout_mode = 2
-
-[node name="ProduceLabel" type="Label" parent="Margin/VBox" unique_id=1319483523]
-layout_mode = 2
-text = "生产"
 
 [node name="ProduceRow" type="HBoxContainer" parent="Margin/VBox" unique_id=1210999397]
 layout_mode = 2
@@ -70,7 +31,6 @@ theme_override_constants/separation = 6
 [node name="sword" type="Button" parent="Margin/VBox/ProduceRow" unique_id=949562410]
 layout_mode = 2
 size_flags_horizontal = 3
-disabled = true
 text = "剑士"
 
 [node name="arrow" type="Button" parent="Margin/VBox/ProduceRow" unique_id=2046525317]
@@ -91,13 +51,10 @@ layout_mode = 2
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="ReleaseAll" type="Button" parent="Margin/VBox/Footer" unique_id=1147298700]
-layout_mode = 2
-size_flags_horizontal = 3
-disabled = true
-text = "全部放出"
-
 [node name="Close" type="Button" parent="Margin/VBox/Footer" unique_id=770928983]
 layout_mode = 2
 size_flags_horizontal = 3
 text = "关闭"
+
+[connection signal="pressed" from="Margin/VBox/ProduceRow/sword" to="." method="_on_sword_pressed"]
+[connection signal="pressed" from="Margin/VBox/Footer/Close" to="." method="close"]
