@@ -1,26 +1,161 @@
 extends Node2D
-## 挂在 map 根节点上：左键选中单位 / 打开塔面板，右键下令移动。
+## 挂在 map 根节点上：左键点选 / 框选士兵，点塔打开面板，右键移动/进塔/攻击。
 
-@export var unit_mask: int = 4
+## 框选框和移动标记画在 UI CanvasLayer 里，避免被高台草地前景挡住
+class SelectionOverlay extends Node2D:
+	var active := false
+	var drag_start := Vector2.ZERO
+	var drag_current := Vector2.ZERO
+	var marker_world := Vector2.ZERO
+	var marker_alpha := 0.0
+
+	func _draw() -> void:
+		if active:
+			var rect := Rect2(drag_start, Vector2.ZERO).expand(drag_current)
+			draw_rect(rect, Color(0.35, 1.0, 0.45, 0.12), true)
+			draw_rect(rect, Color(0.35, 1.0, 0.45, 0.85), false, 2.0)
+		if marker_alpha > 0.0:
+			var p := get_viewport().get_canvas_transform() * marker_world
+			var a := clampf(marker_alpha, 0.0, 1.0)
+			draw_arc(p, 16.0, 0.0, TAU, 28, Color(0.4, 1.0, 0.5, a), 2.0)
+			draw_circle(p, 2.5, Color(0.4, 1.0, 0.5, a))
+
 @export var tower_mask: int = 1
+## 点击单位/敌人的世界像素容差
+@export var click_radius := 56.0
+@export var player_team := 0
 @export var marker_life := 0.35
+## 屏幕像素：按下后移动超过这个距离才算框选
+@export var drag_threshold := 8.0
+## 多单位移动时，编队格子的间距（世界像素）
+@export var formation_spacing := 80.0
 
-var _selected: Node2D = null
+var _selected: Array[Node2D] = []
 var _marker_pos := Vector2.ZERO
 var _marker_left := 0.0
+var _dragging := false
+var _drag_start := Vector2.ZERO
+var _drag_current := Vector2.ZERO
+var _right_dragging := false
+var _right_moved := 0.0
+var _range_unit: Node2D = null
+var _overlay: SelectionOverlay = null
+
+
+func _ready() -> void:
+	var ui := get_node_or_null("ui") as CanvasLayer
+	if ui != null:
+		_overlay = SelectionOverlay.new()
+		_overlay.name = "SelectionOverlay"
+		ui.add_child(_overlay)
+		ui.move_child(_overlay, 0)
+	_sync_overlay()
+	var status := _status_panel()
+	if status != null and status.has_signal("unit_type_clicked"):
+		status.unit_type_clicked.connect(_on_status_type_clicked)
+
+
+## 拖拽中的移动和松开在 _input 里处理，避免松开事件被 UI 吃掉后框选卡住
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		if _dragging:
+			_drag_current = event.position
+			_sync_overlay()
+		if _right_dragging:
+			_right_moved += event.relative.length()
+			var cam := get_viewport().get_camera_2d()
+			if cam != null and cam.has_method("pan_by_screen"):
+				cam.pan_by_screen(event.relative)
+		return
+
+	if not (event is InputEventMouseButton):
+		return
+	var mb := event as InputEventMouseButton
+	if mb.pressed:
+		return
+
+	if mb.button_index == MOUSE_BUTTON_LEFT and _dragging:
+		_dragging = false
+		_finish_left_release(mb.position)
+		_sync_overlay()
+		get_viewport().set_input_as_handled()
+	elif mb.button_index == MOUSE_BUTTON_RIGHT and _right_dragging:
+		_right_dragging = false
+		# 短按右键才下指令；拖过阈值视为拖动地图
+		if _right_moved < drag_threshold:
+			_order_right_click(_screen_to_world(mb.position))
+		get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not (event is InputEventMouseButton and event.pressed):
+	if not (event is InputEventMouseButton):
+		return
+	var mb := event as InputEventMouseButton
+	if not mb.pressed:
 		return
 
-	match event.button_index:
+	match mb.button_index:
 		MOUSE_BUTTON_LEFT:
-			_on_left_click(get_global_mouse_position())
+			_dragging = true
+			_drag_start = mb.position
+			_drag_current = mb.position
+			_sync_overlay()
 			get_viewport().set_input_as_handled()
 		MOUSE_BUTTON_RIGHT:
-			_order_move(get_global_mouse_position())
+			_right_dragging = true
+			_right_moved = 0.0
 			get_viewport().set_input_as_handled()
+
+
+func _process(delta: float) -> void:
+	if _marker_left > 0.0:
+		_marker_left -= delta
+		_sync_overlay()
+
+	# 进塔/死亡后把无效单位从选中列表里剔除
+	var before := _selected.size()
+	_live_selected()
+	if _selected.size() != before:
+		_refresh_status()
+		_refresh_attack_range()
+
+
+func _finish_left_release(screen_pos: Vector2) -> void:
+	if _drag_start.distance_to(screen_pos) < drag_threshold:
+		_on_left_click(_screen_to_world(screen_pos))
+		return
+
+	var panel = get_tree().get_first_node_in_group("tower_panel")
+	if panel != null:
+		panel.close()
+
+	var a := _screen_to_world(_drag_start)
+	var b := _screen_to_world(screen_pos)
+	var rect := Rect2(a, Vector2.ZERO).expand(b)
+
+	var picked: Array[Node2D] = []
+	for node in get_tree().get_nodes_in_group("selectable"):
+		if node is Node2D:
+			var unit := node as Node2D
+			if rect.has_point(unit.global_position):
+				picked.append(unit)
+	# 框住树丛时把藏在里面的单位也选上
+	for bush in get_tree().get_nodes_in_group("bush"):
+		if not (bush is Node2D):
+			continue
+		var bush_node := bush as Node2D
+		var bush_center: Vector2 = bush_node.global_position \
+			+ bush_node.get_meta("bush_center_offset", Vector2.ZERO)
+		if not rect.has_point(bush_center):
+			continue
+		var radius := float(bush_node.get_meta("hide_radius", 84.0))
+		for node in get_tree().get_nodes_in_group("selectable"):
+			if node is Node2D:
+				var bush_unit := node as Node2D
+				if bush_unit.global_position.distance_to(bush_center) <= radius + 24.0:
+					if not picked.has(bush_unit):
+						picked.append(bush_unit)
+	_set_selected(picked)
 
 
 func _on_left_click(world_pos: Vector2) -> void:
@@ -40,7 +175,69 @@ func _on_left_click(world_pos: Vector2) -> void:
 	_select_at(world_pos)
 
 
-## 点选判定：塔本体的碰撞盒，或塔身上覆盖全塔的 Area2D 都算命中
+# ---------- 右键 ----------
+
+func _order_right_click(world_pos: Vector2) -> void:
+	var live := _live_selected()
+
+	if not live.is_empty():
+		var tower := _pick_tower(world_pos)
+		if tower != null:
+			for u in live:
+				if u.has_method("enter_tower"):
+					u.enter_tower(tower)
+			_show_marker(world_pos)
+			return
+
+		var hostile := _pick_hostile(world_pos)
+		if hostile != null and _order_attack(live, hostile):
+			_show_marker(hostile.global_position)
+			return
+
+		var mine := _pick_gold_mine(world_pos)
+		if mine != null:
+			var ordered := false
+			for u in live:
+				if u.has_method("mine_at") and u.mine_at(mine):
+					ordered = true
+			if ordered:
+				_show_marker(world_pos)
+				return
+
+	_order_move(world_pos)
+
+
+## 多个可攻击单位会分配目标周围的包围位，从不同方向压上去
+func _order_attack(units: Array[Node2D], target: Node2D) -> bool:
+	var attackers: Array[Node2D] = []
+	for u in units:
+		if u.has_method("can_attack") and u.can_attack():
+			attackers.append(u)
+	if attackers.is_empty():
+		return false
+
+	if attackers.size() == 1:
+		return attackers[0].attack(target)
+
+	var target_pos := target.global_position
+	attackers.sort_custom(func(a: Node2D, b: Node2D) -> bool:
+		return (a.global_position - target_pos).angle() < (b.global_position - target_pos).angle()
+	)
+
+	var count := attackers.size()
+	var start_angle := (attackers[0].global_position - target_pos).angle()
+	var ordered := false
+	for i in count:
+		var angle := start_angle + TAU * float(i) / float(count)
+		var radius: float = maxf(float(attackers[i].get("attack_range")) - 10.0, 40.0)
+		if attackers[i].has_method("attack_surround"):
+			if attackers[i].attack_surround(target, angle, radius):
+				ordered = true
+		elif attackers[i].has_method("attack") and attackers[i].attack(target):
+			ordered = true
+	return ordered
+
+
 func _pick_tower(world_pos: Vector2) -> Node2D:
 	for h in _query(world_pos, tower_mask, true):
 		var c = h.collider
@@ -52,13 +249,72 @@ func _pick_tower(world_pos: Vector2) -> Node2D:
 	return null
 
 
+func _pick_hostile(world_pos: Vector2) -> Node2D:
+	var best: Node2D = null
+	var best_dist := click_radius
+	for node in get_tree().get_nodes_in_group("units"):
+		if not (node is Node2D):
+			continue
+		var unit := node as Node2D
+		var dist := unit.global_position.distance_to(world_pos)
+		if dist >= best_dist:
+			continue
+		var t = unit.get("team")
+		if t != null and int(t) != player_team:
+			best = unit
+			best_dist = dist
+	return best
+
+
+func _pick_gold_mine(world_pos: Vector2) -> Node2D:
+	var best: Node2D = null
+	var best_dist := click_radius + 16.0
+	for node in get_tree().get_nodes_in_group("gold_mines"):
+		if not (node is Node2D):
+			continue
+		var mine := node as Node2D
+		var dist := mine.global_position.distance_to(world_pos)
+		if dist < best_dist:
+			best = mine
+			best_dist = dist
+	return best
+
+
 func _select_at(world_pos: Vector2) -> void:
-	var picked: Node2D = null
-	for h in _query(world_pos, unit_mask):
-		var c = h.collider
-		if c is Node2D and c.is_in_group("selectable"):
-			picked = c
-			break
+	# 点树丛时优先选中藏在里面的单位
+	var hidden: Array[Node2D] = []
+	for bush in get_tree().get_nodes_in_group("bush"):
+		if not (bush is Node2D):
+			continue
+		var b := bush as Node2D
+		var bush_center: Vector2 = b.global_position \
+			+ b.get_meta("bush_center_offset", Vector2.ZERO)
+		var radius := float(b.get_meta("hide_radius", 84.0))
+		if world_pos.distance_to(bush_center) > radius:
+			continue
+		for node in get_tree().get_nodes_in_group("selectable"):
+			if node is Node2D:
+				var bush_unit := node as Node2D
+				if bush_unit.global_position.distance_to(bush_center) <= radius + 24.0 \
+						and not hidden.has(bush_unit):
+					hidden.append(bush_unit)
+	if not hidden.is_empty():
+		_set_selected(hidden)
+		return
+
+	var best: Node2D = null
+	var best_dist := click_radius
+	for node in get_tree().get_nodes_in_group("selectable"):
+		if not (node is Node2D):
+			continue
+		var unit := node as Node2D
+		var dist := unit.global_position.distance_to(world_pos)
+		if dist < best_dist:
+			best = unit
+			best_dist = dist
+	var picked: Array[Node2D] = []
+	if best != null:
+		picked.append(best)
 	_set_selected(picked)
 
 
@@ -71,33 +327,118 @@ func _query(world_pos: Vector2, mask: int, with_areas := false) -> Array:
 	return get_world_2d().direct_space_state.intersect_point(params, 16)
 
 
-func _set_selected(unit: Node2D) -> void:
-	if _selected != null and is_instance_valid(_selected):
-		_selected.is_selected = false
-	_selected = unit
-	if _selected != null:
-		_selected.is_selected = true
+# ---------- 选中 ----------
 
+func _set_selected(units: Array[Node2D]) -> void:
+	for u in _selected:
+		if is_instance_valid(u):
+			u.is_selected = false
+	_selected.clear()
+	for u in units:
+		if is_instance_valid(u) and u.is_inside_tree() and u.is_in_group("selectable"):
+			if not _selected.has(u):
+				_selected.append(u)
+				u.is_selected = true
+	_refresh_status()
+	_refresh_attack_range()
+
+
+func _refresh_attack_range() -> void:
+	if _range_unit != null and is_instance_valid(_range_unit):
+		_range_unit.show_attack_range = false
+	_range_unit = null
+	if _selected.size() == 1:
+		var unit := _selected[0]
+		if unit.has_method("can_attack") and unit.can_attack():
+			_range_unit = unit
+			_range_unit.show_attack_range = true
+
+
+func _live_selected() -> Array[Node2D]:
+	var live: Array[Node2D] = []
+	for u in _selected:
+		if is_instance_valid(u) and u.is_inside_tree() and u.is_in_group("selectable"):
+			live.append(u)
+	_selected = live
+	return live
+
+
+func _refresh_status() -> void:
+	var status := _status_panel()
+	if status != null:
+		status.show_selection(_live_selected())
+
+
+func _status_panel() -> Node:
+	return get_tree().get_first_node_in_group("unit_status_panel")
+
+
+func _on_status_type_clicked(unit_type: String) -> void:
+	var filtered: Array[Node2D] = []
+	for u in _live_selected():
+		var t = u.get("unit_type")
+		if t != null and String(t) == unit_type:
+			filtered.append(u)
+	_set_selected(filtered)
+
+
+# ---------- 移动 ----------
 
 func _order_move(world_pos: Vector2) -> void:
-	if _selected == null or not is_instance_valid(_selected):
+	var live := _live_selected()
+	if live.is_empty():
 		return
-	if not _selected.has_method("move_to"):
-		return
-	_selected.move_to(world_pos)
+
+	var cols := int(ceil(sqrt(float(live.size()))))
+	var rows := int(ceil(float(live.size()) / float(cols)))
+	var origin := world_pos - Vector2(float(cols - 1), float(rows - 1)) * formation_spacing * 0.5
+	var pathfinder := get_tree().get_first_node_in_group("pathfinder")
+	var slots: Array[Vector2] = []
+	for i in live.size():
+		var col := i % cols
+		var row := floori(float(i) / float(cols))
+		var target := origin + Vector2(float(col), float(row)) * formation_spacing
+		if pathfinder != null and pathfinder.has_method("resolve_open_goal"):
+			target = pathfinder.resolve_open_goal(target)
+		slots.append(target)
+
+	# 每个单位就近选择空位，避免整队交叉抢位
+	var remaining: Array[Vector2] = slots.duplicate()
+	for u in live:
+		var best_index := 0
+		var best_dist := INF
+		for i in remaining.size():
+			var slot: Vector2 = remaining[i]
+			var d := u.global_position.distance_squared_to(slot)
+			if d < best_dist:
+				best_dist = d
+				best_index = i
+		var chosen: Vector2 = remaining[best_index]
+		u.move_to(chosen)
+		if u.has_method("set_ai_destination"):
+			u.set_ai_destination(chosen)
+		remaining.remove_at(best_index)
+
+	_show_marker(world_pos)
+
+
+func _show_marker(world_pos: Vector2) -> void:
 	_marker_pos = world_pos
 	_marker_left = marker_life
+	_sync_overlay()
 
 
-func _process(delta: float) -> void:
-	if _marker_left > 0.0:
-		_marker_left -= delta
-		queue_redraw()
+func _screen_to_world(screen_pos: Vector2) -> Vector2:
+	return get_viewport().get_canvas_transform().affine_inverse() * screen_pos
 
 
-func _draw() -> void:
-	if _marker_left <= 0.0:
+func _sync_overlay() -> void:
+	if _overlay == null:
 		return
-	var a := clampf(_marker_left / marker_life, 0.0, 1.0)
-	draw_arc(_marker_pos, 16.0, 0.0, TAU, 28, Color(0.4, 1.0, 0.5, a), 2.0)
-	draw_circle(_marker_pos, 2.5, Color(0.4, 1.0, 0.5, a))
+	_overlay.active = _dragging
+	_overlay.drag_start = _drag_start
+	_overlay.drag_current = _drag_current
+	_overlay.marker_world = _marker_pos
+	_overlay.marker_alpha = clampf(_marker_left / marker_life, 0.0, 1.0) \
+		if marker_life > 0.0 else 0.0
+	_overlay.queue_redraw()
