@@ -13,7 +13,7 @@ const MAP_SCENE := "res://map.tscn"
 const TILESET_PATH := "res://graphics/Tileset/map_tileset.tres"
 const NAV_PATH := "res://map_nav.json"
 const STAIR_MASK_PATH := "res://graphics/Tileset/tilemap_stair_mask.png"
-const BAKE_SEED := 20261206
+const BAKE_SEED := 0
 const KEEP_CHILDREN := ["MapGenerator", "PathFinder", "ground", "Camera2D", "tower_in", "ui"]
 const GENERATED_CHILDREN := ["terrain_base", "walls", "plateau_foreground",
 	"decorations", "plateau_collision", "EnemyCastle"]
