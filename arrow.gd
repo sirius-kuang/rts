@@ -83,6 +83,23 @@ func _impact() -> void:
 			best = other as Node2D
 			best_dist = dist
 
+	# 没射中单位时再判定建筑：塔身比单位大，按建筑半径放宽命中范围
+	if best == null:
+		var best_reach := INF
+		for node in get_tree().get_nodes_in_group("attackable_buildings"):
+			if not (node is Node2D):
+				continue
+			var t = node.get("team")
+			if t == null or int(t) == _team or int(t) < 0:
+				continue
+			var reach := hit_radius
+			if node.has_method("get_hit_radius"):
+				reach += float(node.call("get_hit_radius"))
+			var dist := _end.distance_to((node as Node2D).global_position)
+			if dist <= reach and dist < best_reach:
+				best = node as Node2D
+				best_reach = dist
+
 	if best != null and best.has_method("take_damage"):
 		best.take_damage(_damage)
 	queue_free()

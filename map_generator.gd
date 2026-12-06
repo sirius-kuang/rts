@@ -49,6 +49,8 @@ const T0_ORIGIN := Vector2i(0, 0)
 
 ## 高台边缘碰撞条厚度（世界像素）
 const COLLISION_THICKNESS := 8.0
+## 两座金矿中心之间至少相隔的格数，避免矿堆挤在一起
+const GOLD_MIN_SPACING := 6
 
 ## 岩壁只有一排
 const WALL_TOP_LEFT := Vector2i(5, 4)
@@ -76,8 +78,10 @@ enum Kind { GROUND, WALL }
 @export var plateau_max_height := 8
 @export_range(0.0, 1.0, 0.05) var ramp_chance := 0.8
 @export var castle_clear_radius := 4
-## 金矿堆总数；左右半张地图各生成一半，保证双方机会接近
-@export var gold_cluster_count := 4
+## 金矿堆总数；左右半场配对生成、纵向铺开，多出的一座给玩家半场，略微利好玩家
+@export var gold_cluster_count := 9
+## 地图上生成的中立可占领塔楼数量
+@export var neutral_tower_count := 3
 ## 0 = 每次随机；非 0 = 固定种子，方便复现
 @export var rng_seed := 0
 ## false = 使用已烘焙进场景的地图瓦片和 baked_nav_path 导航数据，不再重新生成
@@ -115,6 +119,7 @@ var _mine_cells := {}
 var _mine_offsets := {}
 var _mine_outward := {}
 var _bush_cells := {}
+var _neutral_tower_cells := {}
 var _water_cells := {}
 var _water_stone_cells := {}
 var _castle_water_cells := {}
@@ -180,27 +185,30 @@ func _generate() -> void:
 
 	_place_water(left, right)
 	_place_plateaus(left, right)
-	_refresh_stair_backgrounds()
-	_build_occluder_g()
 	_clear_castle_area(left)
 	_clear_castle_area(right)
 	_connect_castles(left, right)
+	# 楼梯可能没生成或入口被围死，先补一次，后面的石头/金矿会避开新入口
+	_repair_plateau_access(left)
 
-	_decor_root = Node2D.new()
-	_decor_root.name = "decorations"
-	_decor_root.y_sort_enabled = true
-	get_parent().call_deferred("add_child", _decor_root)
+	# 装饰和单位挂在同一个 Y 排序父节点下，才能像草丛一样按脚底位置互相遮挡
+	_decor_root = get_parent() as Node2D
 	_place_stones(left, right)
 	_place_water_stones()
 	_place_gold_mines(left, right)
 	_place_bushes(left, right)
+	_place_neutral_towers(left, right)
 
+	# 石头群可能刚好切断某个入口，放完装饰后再兜底检查一次
+	_repair_plateau_access(left)
+	_refresh_stair_backgrounds()
+	_build_occluder_g()
 	_paint()
 	_place_castles(left, right)
 	_build_collision()
 	print("MapGenerator: plateaus=", plateaus_made, " ramps=", ramps_made,
 		" carved=", carved_passages, " wall_cells=", _wall_tiles.size(),
-		" gold_mines=", _mine_cells.size())
+		" gold_mines=", _mine_cells.size(), " neutral_towers=", _neutral_tower_cells.size())
 
 
 # ---------- 烘焙数据 ----------
@@ -325,9 +333,10 @@ func _clear_baked_world() -> void:
 	var parent := get_parent()
 	var stale: Array[Node] = []
 	for child in parent.get_children():
-		if child.name in ["terrain_base", "walls", "plateau_foreground", "decorations", "plateau_collision", "EnemyCastle"]:
+		if child.name in ["terrain_base", "walls", "plateau_foreground", "decorations", "plateau_collision", "collision", "EnemyCastle"]:
 			stale.append(child)
-		elif child.has_meta("map_bush") \
+		elif child.has_meta("map_bush") or child.has_meta("map_decor") \
+				or child.has_meta("map_neutral_tower") \
 				or (child is AnimatedSprite2D and child.is_in_group("bush")):
 			stale.append(child)
 	for child in stale:
@@ -362,6 +371,7 @@ func _init_cells() -> void:
 	_mine_offsets.clear()
 	_mine_outward.clear()
 	_bush_cells.clear()
+	_neutral_tower_cells.clear()
 	_water_cells.clear()
 	_water_stone_cells.clear()
 	_castle_water_cells.clear()
@@ -803,8 +813,9 @@ func _try_build_stairs(side: int, u_cell: Vector2i) -> Dictionary:
 		_place_stair_u(u_cell, top_art)
 		_stair_open_edges[u_cell] = Vector2i(x + outward, g)
 		_stair_open_edges[below] = entry
+		# 只连相邻格：单位逐个格子走上去，避免长斜线穿过高台边缘碰撞
 		if not _stair_cells.has(entry):
-			_stair_diagonals.append([entry, exit])
+			_stair_diagonals.append([entry, below])
 		return {u_cell: true}
 
 	# 下方是墙且没有遮挡：必须渲染 L/S；L/S 下面不能再是墙
@@ -824,8 +835,10 @@ func _try_build_stairs(side: int, u_cell: Vector2i) -> Dictionary:
 		_stair_cells[below] = true
 		_stair_links[u_cell] = below
 		_stair_links[below] = u_cell
+		# 入口 -> 底部 L/S -> U 都是相邻格连接，不要一步跨多格
+		_stair_diagonals.append([below, u_cell])
 		if _is_plain_ground(entry) and not _stair_cells.has(entry):
-			_stair_diagonals.append([entry, exit])
+			_stair_diagonals.append([entry, below])
 		return {u_cell: true, below: true}
 
 	return {}
@@ -922,19 +935,21 @@ func _build_edge_stairs(side: int, shape: Dictionary) -> Dictionary:
 				_stair_links[last] = ls_cell
 				_stair_links[ls_cell] = last
 				_stair_open_edges[ls_cell] = Vector2i(ls_cell.x + outward, ls_cell.y)
-				_stair_diagonals.append([entry, exit])
+				# 入口 -> 底部 L/S -> 最下一格高台，全部相邻连接
+				_stair_diagonals.append([entry, ls_cell])
+				_stair_diagonals.append([ls_cell, last])
 			else:
 				# L/S 侧入口不通时，至少保留从边缘侧面上去的通道
 				var fallback_entry := Vector2i(last.x + outward, last.y)
 				if _is_plain_ground(fallback_entry) \
 						and not _stair_cells.has(fallback_entry):
-					_stair_diagonals.append([fallback_entry, exit])
+					_stair_diagonals.append([fallback_entry, last])
 			placed[ls_cell] = true
 		else:
-			# 没有 L/S（被遮挡或下面是地面）：仍然保留 U/L/U 的可通行斜线
+			# 没有 L/S（被遮挡或下面是地面）：从最下一格高台侧面进入
 			var side_entry := Vector2i(last.x + outward, last.y)
 			if _is_plain_ground(side_entry) and not _stair_cells.has(side_entry):
-				_stair_diagonals.append([side_entry, exit])
+				_stair_diagonals.append([side_entry, last])
 		return placed
 	return {}
 
@@ -1039,6 +1054,97 @@ func _bfs_connected(start: Vector2i, goal: Vector2i) -> bool:
 	return false
 
 
+## 把高台按四邻连通性分组，用来逐块检查能不能上去
+func _plateau_components() -> Array:
+	var seen := {}
+	var groups: Array = []
+	for cell in _plateau_cells:
+		if seen.has(cell):
+			continue
+		var comp: Array[Vector2i] = []
+		var queue: Array[Vector2i] = [cell]
+		seen[cell] = true
+		while not queue.is_empty():
+			var c: Vector2i = queue.pop_back()
+			comp.append(c)
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var n: Vector2i = c + d
+				if _plateau_cells.has(n) and not seen.has(n):
+					seen[n] = true
+					queue.append(n)
+		groups.append(comp)
+	return groups
+
+
+## 找一个能连到已可达地面的高台边缘格。优先左右方向：
+## 那里有现成的坡道贴图，竖直方向兜底只开斜线通道。
+func _find_plateau_link(comp: Array[Vector2i], reach: Dictionary) -> Dictionary:
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	var best := {}
+	var best_score := -100
+	for high in comp:
+		if not _can_stand(high) or _mine_cells.has(high):
+			continue
+		for d in dirs:
+			var low: Vector2i = high + d
+			if low.x <= 0 or low.x >= map_width - 1 or low.y <= 0 or low.y >= map_height - 1:
+				continue
+			if _plateau_cells.has(low) or not _can_stand(low) or not reach.has(low) \
+					or _mine_cells.has(low):
+				continue
+			var score := 2 if d.x != 0 else 1
+			# 坡道内侧最好还是高台，贴图才对得上
+			if _is_plateau_ground(high - d):
+				score += 1
+			if _stair_cells.has(high):
+				score -= 1
+			if score > best_score:
+				best_score = score
+				best = {"high": high, "low": low, "dir": d}
+	return best
+
+
+func _link_plateau_component(comp: Array[Vector2i], reach: Dictionary) -> bool:
+	var link := _find_plateau_link(comp, reach)
+	if link.is_empty():
+		return false
+	var high: Vector2i = link["high"]
+	var low: Vector2i = link["low"]
+	var d: Vector2i = link["dir"]
+	# 左右入口且内侧仍是高台时，用现成坡道瓦片，看起来就是正常楼梯
+	if d.x != 0 and not _stair_cells.has(high) and _is_plateau_ground(high - d):
+		var top_art := RAMP_LEFT_TOP if d.x < 0 else RAMP_RIGHT_TOP
+		_place_stair_u(high, top_art)
+		_stair_grass_dir[high] = Vector2i(-d.x, 0)
+	_stair_open_edges[high] = low
+	_stair_diagonals.append([low, high])
+	ramps_made += 1
+	return true
+
+
+## 生成完再验一遍可达性：没有楼梯、或楼梯入口被地形围死的高台，
+## 在它和已可达地面之间直接补一个入口，保证每块高台都能上去。
+func _repair_plateau_access(left: Vector2i) -> void:
+	var start := left + Vector2i(0, 2)
+	var reach := _reachable_from(start)
+	var repaired := 0
+	for comp in _plateau_components():
+		var accessible := false
+		for cell in comp:
+			if reach.has(cell):
+				accessible = true
+				break
+		if accessible:
+			continue
+		if _link_plateau_component(comp, reach):
+			repaired += 1
+			reach = _reachable_from(start)
+		else:
+			print("MapGenerator: 高台无法连接 ", comp[0], " size=", comp.size())
+	if repaired > 0:
+		print("MapGenerator: 补高台入口 ", repaired, " 个")
+
+
 # ---------- 装饰：石头与树丛 ----------
 
 func _stair_protected_cells() -> Dictionary:
@@ -1063,7 +1169,18 @@ func _can_place_rock_cluster(cell: Vector2i, zones: Array, protected: Dictionary
 		return false
 	if _stone_cells.has(cell) or _mine_cells.has(cell):
 		return false
+	# 岸边一格留空，单位上岸/下水时不会被石头卡在岸边
+	if _near_water(cell):
+		return false
 	return _is_plain_ground(cell) or _is_plateau_ground(cell)
+
+
+func _near_water(cell: Vector2i) -> bool:
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			if _water_cells.has(cell + Vector2i(dx, dy)):
+				return true
+	return false
 
 
 func _find_rock_center(zones: Array, protected: Dictionary) -> Vector2i:
@@ -1162,9 +1279,10 @@ func _spawn_rock(cell: Vector2i, variant: int, visual_offset: Vector2) -> void:
 	spr.position = _cell_world(cell) + visual_offset
 	spr.scale = Vector2(stone_scale, stone_scale)
 	spr.flip_h = _rng.randf() < 0.5
-	spr.z_index = 1
+	spr.z_index = 0
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_decor_root.add_child(spr)
+	spr.set_meta("map_decor", true)
+	_decor_root.call_deferred("add_child", spr)
 
 
 func _make_strip_frames(texture: Texture2D, frame_size: Vector2i, count: int, \
@@ -1203,6 +1321,14 @@ func _place_water_stones() -> void:
 			continue
 		if _water_stone_cells.has(cell):
 			continue
+		# 水中石头只放在湖心，岸边一格保持清水，避免挡住上下岸
+		var near_land := false
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				if not _water_cells.has(cell + Vector2i(dx, dy)):
+					near_land = true
+		if near_land:
+			continue
 		var near_stone := false
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
@@ -1225,9 +1351,10 @@ func _spawn_water_rock(cell: Vector2i, variant: int) -> void:
 	spr.speed_scale = _rng.randf_range(0.85, 1.15)
 	spr.flip_h = _rng.randf() < 0.5
 	spr.position = _cell_world(cell)
-	spr.z_index = 1
+	spr.z_index = 0
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_decor_root.add_child(spr)
+	spr.set_meta("map_decor", true)
+	_decor_root.call_deferred("add_child", spr)
 	spr.play()
 
 
@@ -1257,17 +1384,41 @@ func _gold_terrain_margin_ok(cell: Vector2i, on_plateau: bool) -> bool:
 	return true
 
 
+## 金矿贴图比一格大，旁边紧贴石头时岩石碰撞会藏在矿堆下面，
+## 看上去就像“金矿把兵挡住了”；周围一圈保持干净。
+func _gold_obstacle_margin_ok(cell: Vector2i) -> bool:
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			var n := cell + Vector2i(dx, dy)
+			if _stone_cells.has(n) or _water_stone_cells.has(n):
+				return false
+	return true
+
+
 func _gold_center_ok(cell: Vector2i, zones: Array, protected: Dictionary) -> bool:
 	return _can_place_gold_mine(cell, zones, protected) \
-		and _gold_terrain_margin_ok(cell, _is_plateau_ground(cell))
+		and _gold_terrain_margin_ok(cell, _is_plateau_ground(cell)) \
+		and _gold_obstacle_margin_ok(cell)
+
+
+## 除了地形合适，还要求和其他金矿拉开距离，避免矿堆连成一片
+func _gold_spacing_ok(cell: Vector2i) -> bool:
+	for other in _mine_cells:
+		if maxi(absi(cell.x - other.x), absi(cell.y - other.y)) < GOLD_MIN_SPACING:
+			return false
+	return true
+
+
+func _gold_spot_ok(cell: Vector2i, zones: Array, protected: Dictionary) -> bool:
+	return _gold_center_ok(cell, zones, protected) and _gold_spacing_ok(cell)
 
 
 func _find_gold_center(zones: Array, protected: Dictionary, x_min: int, x_max: int) -> Vector2i:
-	for i in 80:
+	for i in 120:
 		var cell := Vector2i(
 			_rng.randi_range(x_min, x_max),
 			_rng.randi_range(3, map_height - 4))
-		if _gold_center_ok(cell, zones, protected):
+		if _gold_spot_ok(cell, zones, protected):
 			return cell
 	return Vector2i(-1, -1)
 
@@ -1292,34 +1443,42 @@ func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 	var pair_count := maxi(1, gold_cluster_count / 2)
 	var mid_x := int(map_width / 2)
 	var pile_centers: Array[Vector2i] = []
-	for _pair in pair_count:
-		# 左右两侧各放一个，距离相近但不做完全对称
+	# 每侧半场纵向分成若干带，一对矿各占一条带，保证从北到南铺开而不是挤在城堡附近
+	var band_height := maxf(2.0, float(map_height - 12) / float(pair_count))
+	for pair_index in pair_count:
+		var y_min := 6 + int(round(band_height * pair_index))
+		var y_max := mini(6 + int(round(band_height * (pair_index + 1))) - 1, map_height - 7)
 		var placed_pair := false
-		for _attempt in 40:
-			var left_dist := _rng.randi_range(8, 20)
-			var right_dist := clampi(left_dist + _rng.randi_range(-4, 4), 8, 20)
-			var left_y := _rng.randi_range(-8, 8)
-			var right_y := _rng.randi_range(-8, 8)
-			var left_cell := left + Vector2i(left_dist, left_y)
-			var right_cell := right - Vector2i(right_dist, right_y)
-			if _mine_cells.has(left_cell) or _mine_cells.has(right_cell):
+		for _attempt in 60:
+			var left_cell := Vector2i(left.x + _rng.randi_range(7, 24),
+				_rng.randi_range(y_min, maxi(y_min, y_max)))
+			var right_cell := Vector2i(right.x - _rng.randi_range(7, 24),
+				_rng.randi_range(y_min, maxi(y_min, y_max)))
+			# 矿必须留在各自半场，别越过中线
+			if left_cell.x >= mid_x - 1 or right_cell.x <= mid_x:
 				continue
-			if not _gold_center_ok(left_cell, zones, protected):
+			if not _gold_spot_ok(left_cell, zones, protected):
 				continue
-			if not _gold_center_ok(right_cell, zones, protected):
+			if not _gold_spot_ok(right_cell, zones, protected):
 				continue
 			_add_gold_pile_center(left_cell, pile_centers)
 			_add_gold_pile_center(right_cell, pile_centers)
 			placed_pair = true
 			break
 		if not placed_pair:
-			# 地形实在放不下镜像对时，仍在左右半图各补一个
-			var fallback_left := _find_gold_center(zones, protected, 3, mid_x - 1)
-			var fallback_right := _find_gold_center(zones, protected, mid_x, map_width - 4)
-			if fallback_left.x >= 0 and not _mine_cells.has(fallback_left):
+			# 地形实在放不下时，仍在左右半图各补一个
+			var fallback_left := _find_gold_center(zones, protected, 3, mid_x - 2)
+			var fallback_right := _find_gold_center(zones, protected, mid_x + 1, map_width - 4)
+			if fallback_left.x >= 0:
 				_add_gold_pile_center(fallback_left, pile_centers)
-			if fallback_right.x >= 0 and not _mine_cells.has(fallback_right):
+			if fallback_right.x >= 0:
 				_add_gold_pile_center(fallback_right, pile_centers)
+
+	# 奇数总数时多出一座放在玩家半场，让玩家略微占优
+	if gold_cluster_count % 2 == 1:
+		var bonus := _find_gold_center(zones, protected, 3, mid_x - 2)
+		if bonus.x >= 0:
+			_add_gold_pile_center(bonus, pile_centers)
 
 	# 玩家走不到的金矿（没楼梯的高台、被高台围死的地块）直接去掉
 	var start := left + Vector2i(0, 2)
@@ -1360,13 +1519,14 @@ func _spawn_gold_mine(cell: Vector2i, variant: int, visual_offset: Vector2, outw
 	spr.texture = GOLD_STONE_TEXTURES[variant]
 	spr.position = _cell_world(cell) + visual_offset
 	spr.scale = Vector2(stone_scale, stone_scale)
-	spr.z_index = 1
+	spr.z_index = 0
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	spr.add_to_group("gold_mines")
 	spr.set_meta("map_gold_mine", true)
+	spr.set_meta("map_decor", true)
 	spr.set_meta("cell", cell)
 	spr.set_meta("outward", outward)
-	_decor_root.add_child(spr)
+	_decor_root.call_deferred("add_child", spr)
 
 
 ## 同一格下半部叠几块小碎金，靠 Y 排序遮住大矿的下半部分
@@ -1391,13 +1551,14 @@ func _spawn_gold_decor(center: Vector2i) -> void:
 		var stone_scale := _rng.randf_range(1.0, 1.15)
 		spr.scale = Vector2(stone_scale, stone_scale)
 		spr.flip_h = _rng.randf() < 0.5
-		spr.z_index = 1
+		spr.z_index = 0
 		spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		_decor_root.add_child(spr)
+		spr.set_meta("map_decor", true)
+		_decor_root.call_deferred("add_child", spr)
 
 
 ## 带障碍的连通性检查，防止成片金矿把城堡路线堵死
-func _route_connected(start: Vector2i, goal: Vector2i) -> bool:
+func _route_connected(start: Vector2i, goal: Vector2i, extra_blocked := {}) -> bool:
 	if not _is_ground(start) or not _is_ground(goal):
 		return false
 	var queue: Array[Vector2i] = [start]
@@ -1410,7 +1571,8 @@ func _route_connected(start: Vector2i, goal: Vector2i) -> bool:
 		for d in dirs:
 			var n: Vector2i = cell + d
 			if _is_ground(n) and not _stone_cells.has(n) \
-					and not _water_stone_cells.has(n) and not seen.has(n):
+					and not _water_stone_cells.has(n) and not extra_blocked.has(n) \
+					and not seen.has(n):
 				seen[n] = true
 				queue.append(n)
 	return false
@@ -1454,11 +1616,12 @@ func _reachable_from(start: Vector2i) -> Dictionary:
 func _can_stand(cell: Vector2i) -> bool:
 	if cell.x < 0 or cell.x >= map_width or cell.y < 0 or cell.y >= map_height:
 		return false
-	if int(_cells[cell.y][cell.x]) != Kind.GROUND:
+	# 高台顶面有些格子把 _cells 记成 WALL 当岩壁立面，但实际可以站
+	if _is_wall_cell(cell):
 		return false
 	if _stone_cells.has(cell) or _water_stone_cells.has(cell):
 		return false
-	return not _is_wall_cell(cell)
+	return true
 
 
 ## 金矿格本身是障碍，只要旁边有可达的站立格，矿工就能挖
@@ -1494,7 +1657,7 @@ func _top_up_reachable_mines(start: Vector2i, zones: Array, protected: Dictionar
 			break
 		var cell := Vector2i(_rng.randi_range(3, map_width - 4),
 			_rng.randi_range(3, map_height - 4))
-		if _mine_cells.has(cell) or not _gold_center_ok(cell, zones, protected):
+		if not _gold_spot_ok(cell, zones, protected):
 			continue
 		var reach := _reachable_from(start)
 		var ok := false
@@ -3172,13 +3335,87 @@ func _platform_ring_atlas(rect: Rect2i, cell: Vector2i, origin: Vector2i) -> Vec
 	return origin + Vector2i(2, 1)
 
 
+# ---------- 中立塔楼 ----------
+
+## 塔身约 2x3 格，四周要留空地，且不能把两座城堡之间的通道堵死
+func _can_place_neutral_tower(cell: Vector2i, zones: Array, protected: Dictionary,
+		left: Vector2i, right: Vector2i) -> bool:
+	# 建筑碰撞范围比格心大一圈，金矿、楼梯和保护区要多留出两格
+	for dx in range(-2, 3):
+		for dy in range(-3, 4):
+			var outer := cell + Vector2i(dx, dy)
+			if _mine_cells.has(outer) or _stair_cells.has(outer) or protected.has(outer):
+				return false
+	for dx in range(-1, 2):
+		for dy in range(-2, 2):
+			var c := cell + Vector2i(dx, dy)
+			if not _is_plain_ground(c):
+				return false
+			if _stone_cells.has(c) or _water_cells.has(c):
+				return false
+			if _in_zones(c, zones) or _bush_cells.has(c):
+				return false
+	for other in _neutral_tower_cells:
+		if maxi(absi(cell.x - other.x), absi(cell.y - other.y)) < 10:
+			return false
+	# 按建筑碰撞体积再放大一圈，检查主通路仍然连通
+	var footprint := {}
+	for dx in range(-1, 2):
+		for dy in range(-2, 3):
+			footprint[cell + Vector2i(dx, dy)] = true
+	return _route_connected(left + Vector2i(0, 2), right + Vector2i(0, 2), footprint)
+
+
+## 在双方城堡之间的开阔地上分散放几座中立塔
+func _place_neutral_towers(left: Vector2i, right: Vector2i) -> void:
+	if neutral_tower_count <= 0:
+		return
+	var zones := [_castle_zone(left), _castle_zone(right)]
+	var protected := _stair_protected_cells()
+	var mid_x := int(map_width / 2)
+	var span := maxi(1, neutral_tower_count)
+	for i in neutral_tower_count:
+		var y_min := 7 + int(float(map_height - 14) * float(i) / float(span))
+		var y_max := 7 + int(float(map_height - 14) * float(i + 1) / float(span)) - 1
+		y_max = maxi(y_max, y_min)
+		var cell := Vector2i(-1, -1)
+		# 先在自己的纵向分段里找，找不到再在中间区域兜底
+		for _attempt in 80:
+			var candidate := Vector2i(
+				_rng.randi_range(mid_x - 16, mid_x + 16),
+				_rng.randi_range(y_min, mini(y_max, map_height - 8)))
+			if _can_place_neutral_tower(candidate, zones, protected, left, right):
+				cell = candidate
+				break
+		if cell.x < 0:
+			# 中间区域实在放不下时，退到全图找，但仍避开城堡区
+			for _attempt in 300:
+				var candidate := Vector2i(
+					_rng.randi_range(8, map_width - 9),
+					_rng.randi_range(7, map_height - 8))
+				if _can_place_neutral_tower(candidate, zones, protected, left, right):
+					cell = candidate
+					break
+		if cell.x < 0:
+			continue
+		_neutral_tower_cells[cell] = true
+		var tower: Node2D = TOWER_SCENE.instantiate()
+		tower.set("team", -1)
+		tower.position = _cell_world(cell)
+		tower.set_meta("map_neutral_tower", true)
+		# 挂在地图根节点下才能和草丛/单位一起按 Y 排序
+		get_parent().call_deferred("add_child", tower)
+
+
 func _place_castles(left: Vector2i, right: Vector2i) -> void:
 	var tower: Node2D = TOWER_SCENE.instantiate()
 	tower.position = _cell_world(left)
+	tower.set_meta("player_home", true)
 	_tower_root.call_deferred("add_child", tower)
 
 	var castle: Node2D = ENEMY_CASTLE_SCENE.instantiate()
 	castle.position = _cell_world(right)
+	castle.set_meta("enemy_home", true)
 	get_parent().call_deferred("add_child", castle)
 
 
@@ -3232,50 +3469,70 @@ func _is_wall_cell(cell: Vector2i) -> bool:
 		and not _plateau_cells.has(cell) and not _stair_cells.has(cell)
 
 
-## 高台边缘和墙面用静态碰撞挡住，只在楼梯口留通道
-func _build_collision() -> void:
-	var tile: Vector2i = _ground.tile_set.tile_size
-	var body := StaticBody2D.new()
-	body.name = "plateau_collision"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	# 无摩擦，被顶到墙边的单位可以自然滑开
-	var material := PhysicsMaterial.new()
-	material.friction = 0.0
-	body.physics_material_override = material
+## 所有地形碰撞都画进一张 TileMapLayer：
+## 0~15 号瓦片按“上/右/下/左”组合放高台边缘薄条，16 号瓦片是整格障碍。
+## 金矿不在碰撞里，单位可以像穿过草丛一样从矿堆前后走过。
+func _make_collision_tileset() -> TileSet:
+	var tile_size: Vector2i = _ground.tile_set.tile_size
+	var ts := TileSet.new()
+	ts.tile_size = tile_size
+	ts.add_physics_layer()
+	ts.set_physics_layer_collision_layer(0, 1)
+	ts.set_physics_layer_collision_mask(0, 0)
 
-	for y in map_height:
-		for x in map_width:
-			var cell := Vector2i(x, y)
-			if not _is_wall_cell(cell):
+	var img := Image.create(17 * tile_size.x, tile_size.y, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var src := TileSetAtlasSource.new()
+	src.texture = ImageTexture.create_from_image(img)
+	src.texture_region_size = tile_size
+	for i in 17:
+		src.create_tile(Vector2i(i, 0))
+	# 先挂进 TileSet，图块数据才会同步物理层数量
+	ts.add_source(src)
+
+	var hx := float(tile_size.x) * 0.5
+	var hy := float(tile_size.y) * 0.5
+	var edge := COLLISION_THICKNESS
+	var sides := [
+		[1, Rect2(-hx, -hy, tile_size.x, edge)],
+		[2, Rect2(hx - edge, -hy, edge, tile_size.y)],
+		[4, Rect2(-hx, hy - edge, tile_size.x, edge)],
+		[8, Rect2(-hx, -hy, edge, tile_size.y)],
+	]
+	for mask in 16:
+		var td := src.get_tile_data(Vector2i(mask, 0), 0)
+		for side in sides:
+			if (mask & int(side[0])) == 0:
 				continue
-			var shape := RectangleShape2D.new()
-			shape.size = Vector2(tile)
-			var cs := CollisionShape2D.new()
-			cs.shape = shape
-			cs.position = _cell_world(cell)
-			body.add_child(cs)
+			var r: Rect2 = side[1]
+			td.add_collision_polygon(0)
+			var idx := td.get_collision_polygons_count(0) - 1
+			td.set_collision_polygon_points(0, idx, PackedVector2Array([
+				r.position, Vector2(r.end.x, r.position.y),
+				r.end, Vector2(r.position.x, r.end.y)]))
 
-	# 石头和金矿整格阻挡，四面都不能过
-	for cell in _stone_cells:
-		var shape := RectangleShape2D.new()
-		shape.size = Vector2(tile)
-		var cs := CollisionShape2D.new()
-		cs.shape = shape
-		cs.position = _cell_world(cell)
-		body.add_child(cs)
-	for cell in _water_stone_cells:
-		var water_shape := RectangleShape2D.new()
-		water_shape.size = Vector2(tile)
-		var water_cs := CollisionShape2D.new()
-		water_cs.shape = water_shape
-		water_cs.position = _cell_world(cell)
-		body.add_child(water_cs)
+	var full := src.get_tile_data(Vector2i(16, 0), 0)
+	full.add_collision_polygon(0)
+	full.set_collision_polygon_points(0, 0, PackedVector2Array([
+		Vector2(-hx, -hy), Vector2(hx, -hy), Vector2(hx, hy), Vector2(-hx, hy)]))
+	return ts
 
-	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+
+func _build_collision() -> void:
+	var layer := TileMapLayer.new()
+	layer.name = "collision"
+	layer.tile_set = _make_collision_tileset()
+	layer.z_index = -3
+	get_parent().call_deferred("add_child", layer)
+
+	var full := Vector2i(16, 0)
+	var dirs := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+	var bits := [1, 2, 4, 8]
+	# 高台外沿：相邻不是高台、不是楼梯口、也不是岩壁的方向铺薄碰撞条
 	for cell in _plateau_cells:
-		for d in dirs:
-			var n: Vector2i = cell + d
+		var mask := 0
+		for i in dirs.size():
+			var n: Vector2i = cell + dirs[i]
 			if _plateau_cells.has(n):
 				continue
 			if _stair_links.has(cell) and _stair_links[cell] == n:
@@ -3284,15 +3541,18 @@ func _build_collision() -> void:
 				continue
 			if _is_wall_cell(n):
 				continue
-			var center: Vector2 = (_cell_world(cell) + _cell_world(n)) * 0.5
-			var shape := RectangleShape2D.new()
-			if d.x != 0:
-				shape.size = Vector2(COLLISION_THICKNESS, tile.y)
-			else:
-				shape.size = Vector2(tile.x, COLLISION_THICKNESS)
-			var cs := CollisionShape2D.new()
-			cs.shape = shape
-			cs.position = center
-			body.add_child(cs)
+			mask |= int(bits[i])
+		if mask != 0:
+			layer.set_cell(cell, 0, Vector2i(mask, 0))
 
-	get_parent().call_deferred("add_child", body)
+	for y in map_height:
+		for x in map_width:
+			var cell := Vector2i(x, y)
+			if _is_wall_cell(cell):
+				layer.set_cell(cell, 0, full)
+
+	# 石头整格阻挡；金矿不在这里，保持可通行
+	for cell in _stone_cells:
+		layer.set_cell(cell, 0, full)
+	for cell in _water_stone_cells:
+		layer.set_cell(cell, 0, full)

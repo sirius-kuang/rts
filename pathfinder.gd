@@ -4,10 +4,14 @@ extends Node
 
 const UNIT_CLEARANCE := 34.0
 const DYNAMIC_BLOCK_RADIUS := 52.0
-## 拉直路径时给单位半径留的边距
-const PATH_CLEARANCE := 22.0
+## 拉直路径时给单位半径留的边距。单位碰撞圆比脚底高 12px，
+## 只留半径 22 会在经过石头/墙体边缘时让碰撞圆插进障碍里
+const PATH_CLEARANCE := 34.0
 ## 水面在寻路里的额外代价，避免单位无谓地涉水
 const WATER_WEIGHT_SCALE := 2.0
+## 拉直路径时单段最长距离。超长线段要做大量采样，多单位同时下令时很卡；
+## 留几个直线路点对行走没有明显影响
+const MAX_PULL_DIST := 500.0
 
 var _astar := AStar2D.new()
 var _ground: TileMapLayer
@@ -21,6 +25,8 @@ var _mine_cells := {}
 var _water_cells := {}
 var _stair_diagonals: Array = []
 var _stair_diagonal_lookup := {}
+## 本次寻路临时禁用的格子（单位阻挡），用字典代替频繁的 AStar 引擎查询
+var _disabled_now := {}
 var _built := false
 
 
@@ -49,29 +55,57 @@ func find_path(from: Vector2, to: Vector2, blockers: Array = []) -> PackedVector
 		return PackedVector2Array([to])
 
 	var disabled: Array[int] = []
+	_disabled_now.clear()
 	for pos in blockers:
 		var cell := _world_cell(pos)
 		var id = _id_by_cell.get(cell)
 		if id != null and not _astar.is_point_disabled(id):
 			_astar.set_point_disabled(id, true)
 			disabled.append(id)
+			_disabled_now[id] = true
 
-	var result := _path_points(from, to)
+	var result := _path_points(from, to, true)
 
 	for id in disabled:
 		_astar.set_point_disabled(id, false)
+	_disabled_now.clear()
+
+	# 友军临时占的格子可能恰好堵死唯一通道。忽略它们再找一次，
+	# 总比让单位拿直线当路径撞进石头里强。
+	if result.is_empty() and not disabled.is_empty():
+		result = _path_points(from, to)
 	return result
 
 
-func _path_points(from: Vector2, to: Vector2) -> PackedVector2Array:
+## exact_only 为 true 时只接受真正通向目标的路；目标被临时障碍挡住则返回空，
+## 让调用方决定是否去掉障碍重试
+func _path_points(from: Vector2, to: Vector2, exact_only := false) -> PackedVector2Array:
 	var from_id := _astar.get_closest_point(from)
+	if from_id < 0:
+		return PackedVector2Array()
 	var to_id := _astar.get_closest_point(to)
-	if from_id < 0 or to_id < 0:
-		return PackedVector2Array([to])
+	if to_id < 0:
+		return PackedVector2Array()
 
-	var ids := _astar.get_id_path(from_id, to_id)
+	var exact_goal := true
+	var ids: PackedInt64Array
+	if from_id == to_id:
+		ids = PackedInt64Array([from_id])
+	else:
+		ids = _astar.get_id_path(from_id, to_id)
 	if ids.is_empty():
-		return PackedVector2Array([to])
+		if exact_only:
+			return PackedVector2Array()
+		# 目标不可达（被石头围出的死区、对岸等）：改成去离目标最近的可达格，
+		# 不要退化成直线往障碍里冲
+		to_id = _nearest_reachable_id(from_id, to)
+		if to_id < 0:
+			return PackedVector2Array()
+		exact_goal = false
+		ids = PackedInt64Array([from_id]) if to_id == from_id \
+			else _astar.get_id_path(from_id, to_id)
+		if ids.is_empty():
+			return PackedVector2Array()
 
 	var points := PackedVector2Array()
 	for id in ids:
@@ -84,7 +118,8 @@ func _path_points(from: Vector2, to: Vector2) -> PackedVector2Array:
 	# 目标点所在格可走、且目标点本身不贴建筑时，用精确坐标替换最后一个路点
 	var goal_cell := _world_cell(to)
 	var goal_id = _id_by_cell.get(goal_cell)
-	if goal_id != null and not _astar.is_point_disabled(goal_id) and not _in_blocked_rect(to):
+	if exact_goal and goal_id != null and not _astar.is_point_disabled(goal_id) \
+			and not _in_blocked_rect(to):
 		if points.is_empty():
 			points.append(to)
 		else:
@@ -97,6 +132,28 @@ func _path_points(from: Vector2, to: Vector2) -> PackedVector2Array:
 	if pulled.size() > 0 and pulled[0].distance_to(from) < 0.5:
 		pulled.remove_at(0)
 	return pulled
+
+
+## 从起点所在的连通分量里找离 target 最近的点，目标不可达时兜底
+func _nearest_reachable_id(from_id: int, target: Vector2) -> int:
+	var best_id := -1
+	var best_dist := INF
+	var seen := {from_id: true}
+	var queue: Array[int] = [from_id]
+	while not queue.is_empty():
+		var id: int = queue.pop_back()
+		if _disabled_now.has(id) or _astar.is_point_disabled(id):
+			continue
+		var dist := _astar.get_point_position(id).distance_squared_to(target)
+		if dist < best_dist:
+			best_dist = dist
+			best_id = id
+		for neighbor in _astar.get_point_connections(id):
+			if _astar.is_point_disabled(neighbor) or seen.has(neighbor):
+				continue
+			seen[neighbor] = true
+			queue.append(neighbor)
+	return best_id
 
 
 func _in_blocked_rect(pos: Vector2) -> bool:
@@ -242,7 +299,10 @@ func _string_pull(raw: PackedVector2Array) -> PackedVector2Array:
 	var i := 0
 	while i < raw.size() - 1:
 		var j := raw.size() - 1
-		while j > i + 1 and not _line_clear(raw[i], raw[j]):
+		while j > i + 1:
+			var far := raw[i].distance_to(raw[j]) > MAX_PULL_DIST
+			if not far and _line_clear(raw[i], raw[j]):
+				break
 			j -= 1
 		out.append(raw[j])
 		i = j
@@ -260,7 +320,8 @@ func _line_clear(a: Vector2, b: Vector2) -> bool:
 	if dist <= 0.01:
 		return true
 	var steps := int(ceil(dist / 8.0))
-	var perp := Vector2(-delta.y, delta.x).normalized()
+
+	# 第一遍只查中轴：会穿墙的候选线立刻淘汰，省掉大量垂直采样
 	var prev := start_cell
 	for i in range(1, steps + 1):
 		var p := a + delta * (float(i) / float(steps))
@@ -271,12 +332,20 @@ func _line_clear(a: Vector2, b: Vector2) -> bool:
 			if _is_high(cell) != _is_high(prev):
 				return false
 			prev = cell
+
+	# 第二遍再查通行宽度。只查最外侧一点会漏掉石头拐角：线可能擦着角走，
+	# 单位撞上去原地抖动；沿垂直方向多点采样，保证整条线都不贴障碍。
+	var perp := Vector2(-delta.y, delta.x).normalized()
+	for i in range(1, steps + 1):
+		var p := a + delta * (float(i) / float(steps))
+		var cell := _world_cell(p)
 		for side in [-1.0, 1.0]:
-			var q: Vector2 = p + perp * PATH_CLEARANCE * side
-			if not _pos_walkable(q):
-				return false
-			if _is_high(_world_cell(q)) != _is_high(cell):
-				return false
+			for reach in [12.0, 24.0, PATH_CLEARANCE]:
+				var q: Vector2 = p + perp * reach * side
+				if not _pos_walkable(q):
+					return false
+				if _is_high(_world_cell(q)) != _is_high(cell):
+					return false
 	return true
 
 
@@ -363,11 +432,18 @@ func resolve_open_goal(pos: Vector2, radius := 2) -> Vector2:
 	return pos
 
 
+## 世界坐标是否可站立（不在石头/墙/临时障碍里）；寻路未就绪时按可走处理
+func is_walkable_point(pos: Vector2) -> bool:
+	if not _built or _ground == null:
+		return true
+	return _pos_walkable(pos)
+
+
 func _pos_walkable(pos: Vector2) -> bool:
 	var cell := _world_cell(pos)
 	var id = _id_by_cell.get(cell)
 	if id == null:
 		return false
-	if _astar.is_point_disabled(id):
+	if _disabled_now.has(id):
 		return false
 	return not _in_blocked_rect(pos)

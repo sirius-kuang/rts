@@ -158,6 +158,8 @@ func _connect_tower(tower: Node2D) -> void:
 		tower.production_progress.connect(_on_production_progress)
 	if not tower.production_finished.is_connected(_on_production_finished):
 		tower.production_finished.connect(_on_production_finished)
+	if not tower.team_changed.is_connected(_on_team_changed):
+		tower.team_changed.connect(_on_team_changed)
 
 
 func _disconnect_tower(tower: Node2D) -> void:
@@ -171,6 +173,8 @@ func _disconnect_tower(tower: Node2D) -> void:
 		tower.production_progress.disconnect(_on_production_progress)
 	if tower.production_finished.is_connected(_on_production_finished):
 		tower.production_finished.disconnect(_on_production_finished)
+	if tower.team_changed.is_connected(_on_team_changed):
+		tower.team_changed.disconnect(_on_team_changed)
 
 
 func _on_tower_changed(_unit: Node2D, _count_now: int) -> void:
@@ -184,7 +188,10 @@ func _refresh() -> void:
 		return
 
 	var n: int = _tower.units.size()
-	_count.text = "驻军 %d / %d" % [n, _tower.capacity]
+	if _tower.has_method("is_neutral") and _tower.is_neutral():
+		_count.text = "中立塔楼  占领 %d / %d" % [_tower.capture_progress(), _tower.capture_units]
+	else:
+		_count.text = "驻军 %d / %d" % [n, _tower.capacity]
 
 	for i in _slots.size():
 		var slot: Control = _slots[i]
@@ -197,7 +204,10 @@ func _refresh() -> void:
 				var unit_type: String = unit.get_meta("unit_type", "")
 				lbl.text = "%s %d" % [UnitTypes.NAMES.get(unit_type, "单位"), i + 1]
 
-	_btn_release.disabled = n == 0
+	# 敌方塔楼的驻军不能由玩家放出；中立塔（可能是己方占领小队）可以
+	var releasable: bool = n > 0 and (int(_tower.team) == 0
+		or (_tower.has_method("is_neutral") and _tower.is_neutral()))
+	_btn_release.disabled = not releasable
 	_btn_sword.disabled = not _tower.can_produce("sword")
 	_btn_archer.disabled = not _tower.can_produce("archer")
 	_btn_miner.disabled = not _tower.can_produce("miner")
@@ -250,6 +260,10 @@ func _on_production_progress(ratio: float) -> void:
 
 
 func _on_production_finished(_unit: Node2D, _unit_type: String) -> void:
+	_refresh()
+
+
+func _on_team_changed(_team: int) -> void:
 	_refresh()
 
 

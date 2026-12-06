@@ -51,6 +51,8 @@ func show_tower(tower: Node2D) -> void:
 			_tower.unit_stored.connect(_on_tower_changed)
 		if not _tower.unit_released.is_connected(_on_tower_changed):
 			_tower.unit_released.connect(_on_tower_changed)
+		if not _tower.team_changed.is_connected(_on_tower_team_changed):
+			_tower.team_changed.connect(_on_tower_team_changed)
 	_refresh()
 
 
@@ -94,7 +96,10 @@ func _refresh() -> void:
 		return
 
 	if _mode == "tower" and _tower != null and is_instance_valid(_tower):
-		_title.text = "塔楼驻军 %d / %d" % [total, int(_tower.capacity)]
+		var tower_name := "塔楼"
+		if _tower.has_method("is_neutral") and _tower.is_neutral():
+			tower_name = "中立塔楼"
+		_title.text = "%s驻军 %d / %d" % [tower_name, total, int(_tower.capacity)]
 	else:
 		_title.text = "已选单位 %d" % total
 
@@ -168,7 +173,10 @@ func _button_style(color: Color, border: Color) -> StyleBoxFlat:
 func _on_type_pressed(unit_type: String) -> void:
 	if _mode == "tower":
 		if _tower != null and is_instance_valid(_tower):
-			_tower.release_type(unit_type)
+			var allowed: bool = int(_tower.team) == 0 \
+				or (_tower.has_method("is_neutral") and _tower.is_neutral())
+			if allowed:
+				_tower.release_type(unit_type)
 		_queue_refresh()
 	else:
 		# 延后一帧，避免在按钮自己的 pressed 信号里把它删掉
@@ -180,6 +188,10 @@ func _emit_type_clicked(unit_type: String) -> void:
 
 
 func _on_tower_changed(_unit: Node2D, _count_now: int) -> void:
+	_queue_refresh()
+
+
+func _on_tower_team_changed(_team: int) -> void:
 	_queue_refresh()
 
 

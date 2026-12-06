@@ -2,6 +2,7 @@
 
 [ext_resource type="Texture2D" uid="uid://byj54m0xg654v" path="res://graphics/buildings/Tower.png" id="1_k1sas"]
 [ext_resource type="Script" uid="uid://ba7tyxoak2is4" path="res://tower.gd" id="1_vedim"]
+[ext_resource type="PackedScene" path="res://health_bar.tscn" id="2_hp"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_savtu"]
 size = Vector2(118, 178)
@@ -24,3 +25,8 @@ shape = SubResource("RectangleShape2D_savtu")
 
 [node name="Icons" type="Node2D" parent="."]
 position = Vector2(0, -140)
+
+[node name="HealthBar" parent="." instance=ExtResource("2_hp")]
+position = Vector2(0, -178)
+bar_width = 72.0
+bar_height = 7.0

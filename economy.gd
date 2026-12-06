@@ -80,3 +80,14 @@ func refund(amount: int) -> void:
 		return
 	gold += amount
 	gold_changed.emit(gold)
+
+
+## 按阵营退款；AI 塔楼被拆时把未完成的生产费退回去
+func refund_team(team_id: int, amount: int) -> void:
+	if amount <= 0:
+		return
+	if team_id == 0:
+		refund(amount)
+		return
+	ai_gold += amount
+	ai_gold_changed.emit(ai_gold)

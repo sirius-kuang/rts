@@ -1,11 +1,26 @@
 extends StaticBody2D
 ## 塔：容纳驻军、按兵种逐个放出单位，也可以生产新的士兵。
+## 中立塔（team = -1）需要同阵营驻军达到 capture_units 才会归该阵营；
+## 归属塔有血量，被拆掉后会变回中立，驻军可以维修。
 
 signal unit_stored(unit: Node2D, count: int)
 signal unit_released(unit: Node2D, count: int)
 signal production_started(unit_type: String, duration: float)
 signal production_progress(ratio: float)
 signal production_finished(unit: Node2D, unit_type: String)
+signal team_changed(team: int)
+
+## 阵营：0 = 玩家，1 = 敌方，-1 = 中立
+@export var team := 0
+@export var max_hp := 2000.0
+## 中立塔需要多少同阵营驻军才能占领
+@export var capture_units := 3
+## 归属塔每隔这么久产一次金币（秒）
+@export var gold_interval := 90.0
+@export var gold_min := 50
+@export var gold_max := 150
+## 近战与箭矢判定用的建筑半径（比塔身半宽大，保证近战贴边就能打到）
+@export var hit_radius := 80.0
 
 @export var capacity := 3
 ## 塔底入口相对塔原点的偏移（要能让碰撞圆完全避开塔身）
@@ -20,8 +35,12 @@ const ICON_SCENE = preload("res://garrison_icon.tscn")
 const ICON_GAP := 46.0
 ## 出塔后的落脚点横向错开，三个一组形成小堆，避免排成一条线互相顶
 const WALK_SLOTS := [0.0, -52.0, 52.0]
+## 塔被拆掉后残余的血量比例，重新占领后可以靠驻军修回来
+const DESTROYED_HP_RATIO := 0.25
 
 var units: Array[Node2D] = []
+var hp := 0.0
+var _gold_timer := 0.0
 
 var _production_type := ""
 var _produce_total := 0.0
@@ -34,18 +53,64 @@ var _release_timer := 0.0
 var _walk_slot := 0
 
 @onready var _icons: Node2D = $Icons
+@onready var _sprite: Sprite2D = $Sprite2D
+@onready var _health_bar = get_node_or_null("HealthBar")
 
 
 func _ready() -> void:
 	add_to_group("garrisonable")
 	add_to_group("blocking_building")
+	add_to_group("attackable_buildings")
 
 	# 塔顶图标是屏幕级 UI：用 1/zoom 抵消相机缩放，图标才会保持恒定大小
 	var cam := get_viewport().get_camera_2d()
 	if cam != null and cam.zoom.x > 0.0:
 		_icons.scale = Vector2.ONE / cam.zoom.x
 
+	hp = max_hp
+	_gold_timer = gold_interval * randf_range(0.7, 1.0)
+	_apply_team_visual()
+	_update_health_bar()
 	_rebuild_icons()
+
+
+func is_neutral() -> bool:
+	return team < 0
+
+
+func get_hit_radius() -> float:
+	return hit_radius
+
+
+## 中立塔是否还能被该阵营占领（塔里没有别的阵营的兵）
+func can_be_captured_by(team_id: int) -> bool:
+	if team >= 0:
+		return false
+	for unit in units:
+		if is_instance_valid(unit):
+			return _unit_team(unit) == team_id
+	return true
+
+
+## 驻军里同阵营人数最多的数量，用于中立塔的占领进度显示
+func capture_progress() -> int:
+	var counts := {}
+	var best := 0
+	for unit in units:
+		if not is_instance_valid(unit):
+			continue
+		var t := _unit_team(unit)
+		if t < 0:
+			continue
+		var n := int(counts.get(t, 0)) + 1
+		counts[t] = n
+		best = maxi(best, n)
+	return best
+
+
+func _unit_team(unit: Node) -> int:
+	var t = unit.get("team")
+	return -1 if t == null else int(t)
 
 
 func is_full() -> bool:
@@ -79,6 +144,13 @@ func store(unit: Node2D) -> bool:
 		return false
 	if units.has(unit) or is_full():
 		return false
+	# 已经归属的塔只能收留自己阵营的兵；中立塔一次只接纳一个阵营
+	if team >= 0 and _unit_team(unit) != team:
+		return false
+	if team < 0 and not units.is_empty() and _unit_team(units[0]) != _unit_team(unit):
+		return false
+	if unit.has_meta("capture_tower"):
+		unit.remove_meta("capture_tower")
 	if unit.has_method("stop_orders"):
 		unit.stop_orders()
 	unit.is_selected = false
@@ -93,6 +165,7 @@ func store(unit: Node2D) -> bool:
 	unit.set_deferred("collision_layer", 0)
 	unit.set_deferred("collision_mask", 0)
 
+	_check_capture()
 	unit_stored.emit(unit, units.size())
 	_rebuild_icons()
 	return true
@@ -188,7 +261,9 @@ func _release_one(index: int) -> Node2D:
 	unit.set_physics_process(true)
 	unit.set_deferred("freeze", false)
 	unit.add_to_group("units")
-	unit.add_to_group("selectable")
+	# 只有玩家阵营的兵才能被框选，敌方塔楼被拆后放出来的兵不能给玩家操作
+	if _unit_team(unit) == 0:
+		unit.add_to_group("selectable")
 	unit.set_deferred("collision_layer", int(unit.get_meta("stored_layer", 4)))
 	unit.set_deferred("collision_mask", int(unit.get_meta("stored_mask", 7)))
 	unit.remove_meta("stored_layer")
@@ -196,6 +271,95 @@ func _release_one(index: int) -> Node2D:
 	unit_released.emit(unit, units.size())
 	_rebuild_icons()
 	return unit
+
+
+# ---------- 阵营、占领与血量 ----------
+
+## 中立塔的驻军里某个阵营达到 capture_units 就归该阵营
+func _check_capture() -> void:
+	if team >= 0:
+		return
+	var counts := {}
+	for unit in units:
+		if not is_instance_valid(unit):
+			continue
+		var t := _unit_team(unit)
+		if t < 0:
+			continue
+		counts[t] = int(counts.get(t, 0)) + 1
+	for t in counts:
+		if int(counts[t]) >= capture_units:
+			_set_team(int(t))
+			return
+
+
+func _set_team(new_team: int) -> void:
+	if team == new_team:
+		return
+	# 先按原阵营退款，再改阵营；易主后不能再接着造对面阵营的兵
+	if _production_type != "" or not _production_queue.is_empty():
+		_cancel_production()
+	team = new_team
+	_apply_team_visual()
+	if new_team >= 0:
+		# 被占领时把其他阵营的驻军请出去
+		_eject_other_teams(new_team)
+		_gold_timer = gold_interval * randf_range(0.7, 1.0)
+	_update_health_bar()
+	team_changed.emit(team)
+
+
+func _eject_other_teams(owner_team: int) -> void:
+	for unit in units.duplicate():
+		if not is_instance_valid(unit) or _unit_team(unit) == owner_team:
+			continue
+		if not _release_queue.has(unit):
+			_release_queue.append(unit)
+	_begin_release()
+
+
+func _apply_team_visual() -> void:
+	if _sprite != null:
+		if team < 0:
+			_sprite.modulate = Color(0.72, 0.74, 0.72, 1.0)
+		elif team == 0:
+			_sprite.modulate = Color.WHITE
+		else:
+			_sprite.modulate = Color(1.0, 0.55, 0.55, 1.0)
+
+
+func _update_health_bar() -> void:
+	if _health_bar == null:
+		return
+	_health_bar.set_health(hp, max_hp)
+	_health_bar.visible = team >= 0
+
+
+func take_damage(amount: float) -> void:
+	if team < 0 or amount <= 0.0:
+		return
+	hp -= amount
+	_update_health_bar()
+	if hp <= 0.0:
+		_on_destroyed()
+
+
+func _on_destroyed() -> void:
+	_cancel_production()
+	release_all()
+	_set_team(-1)
+	hp = max_hp * DESTROYED_HP_RATIO
+	_update_health_bar()
+
+
+func _cancel_production() -> void:
+	if _production_type != "":
+		_refund(_production_type)
+		_production_type = ""
+		_produce_left = 0.0
+	for t in _production_queue:
+		_refund(t)
+	_production_queue.clear()
 
 
 # ---------- 生产 ----------
@@ -229,10 +393,10 @@ func production_ratio() -> float:
 
 
 func can_produce(unit_type: String) -> bool:
-	if not UnitTypes.SCENES.has(unit_type):
+	if team != 0 or not UnitTypes.SCENES.has(unit_type):
 		return false
 	var cost: int = int(UnitTypes.COSTS.get(unit_type, 0))
-	return cost <= 0 or Economy.can_afford(cost)
+	return cost <= 0 or Economy.can_afford_team(team, cost)
 
 
 ## 点击生产按钮：立刻扣金币；空闲时立即开工，忙时排进队列
@@ -240,7 +404,7 @@ func start_production(unit_type: String) -> bool:
 	if not can_produce(unit_type):
 		return false
 	var cost: int = int(UnitTypes.COSTS.get(unit_type, 0))
-	if cost > 0 and not Economy.spend(cost):
+	if cost > 0 and not Economy.spend_team(team, cost):
 		return false
 	if _production_type == "":
 		_begin_unit(unit_type)
@@ -249,8 +413,19 @@ func start_production(unit_type: String) -> bool:
 	return true
 
 
+## AI 专用生产：直接花本阵营的钱，不排队
+func ai_start_production(unit_type: String) -> bool:
+	if team < 0 or is_producing() or not UnitTypes.SCENES.has(unit_type):
+		return false
+	var cost: int = int(UnitTypes.COSTS.get(unit_type, 0))
+	if cost > 0 and not Economy.spend_team(team, cost):
+		return false
+	_begin_unit(unit_type)
+	return true
+
+
 func _refund(unit_type: String) -> void:
-	Economy.refund(int(UnitTypes.COSTS.get(unit_type, 0)))
+	Economy.refund_team(team, int(UnitTypes.COSTS.get(unit_type, 0)))
 
 
 ## 当前生产中的同兵种 + 排队中的数量
@@ -303,12 +478,52 @@ func _process(delta: float) -> void:
 	if _release_busy:
 		_update_release(delta)
 
+	_update_gold(delta)
+	_update_repair(delta)
+
+
+## 归属塔定期产金币；中立塔不产
+func _update_gold(delta: float) -> void:
+	if team < 0:
+		return
+	_gold_timer -= delta
+	if _gold_timer > 0.0:
+		return
+	_gold_timer = gold_interval
+	var lo := mini(gold_min, gold_max)
+	var hi := maxi(gold_min, gold_max)
+	var amount := randi_range(lo, hi)
+	var economy := get_tree().get_first_node_in_group("economy")
+	if economy == null:
+		return
+	if economy.has_method("add_gold_team"):
+		economy.add_gold_team(team, amount)
+	elif economy.has_method("add_gold"):
+		economy.add_gold(amount)
+
+
+## 驻军维修：每分钟回复量等于驻军总价
+func _update_repair(delta: float) -> void:
+	if hp >= max_hp or units.is_empty():
+		return
+	var total_cost := 0
+	for unit in units:
+		if is_instance_valid(unit):
+			total_cost += int(UnitTypes.COSTS.get(unit_type_of(unit), 0))
+	if total_cost <= 0:
+		return
+	hp = minf(max_hp, hp + float(total_cost) / 60.0 * delta)
+	_update_health_bar()
+
 
 func _finish_production() -> void:
 	var unit_type := _production_type
 	_production_type = ""
 	var scene: PackedScene = UnitTypes.SCENES[unit_type]
 	var unit: Node2D = scene.instantiate()
+	unit.set("team", team)
+	if team != 0:
+		unit.modulate = Color(1.0, 0.5, 0.5, 1.0)
 	# 直接挂到地图根节点，和草丛/其他单位一起参与 Y 排序
 	get_tree().current_scene.add_child(unit)
 	unit.global_position = get_entrance_position()

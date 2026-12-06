@@ -207,11 +207,21 @@ func _order_right_click(world_pos: Vector2) -> void:
 	if not live.is_empty():
 		var tower := _pick_tower(world_pos)
 		if tower != null:
-			for u in live:
-				if u.has_method("enter_tower"):
-					u.enter_tower(tower)
-			_show_marker(world_pos)
-			return
+			var tower_team = tower.get("team")
+			var hostile := tower_team != null and int(tower_team) >= 0 and int(tower_team) != player_team
+			if hostile:
+				# 敌方塔楼：右键 = 攻击
+				if _order_attack(live, tower):
+					_show_marker(tower.global_position)
+					return
+			else:
+				# 中立/己方塔楼：右键 = 进去占领或驻防
+				for u in live:
+					if u.has_method("enter_tower"):
+						u.enter_tower(tower)
+						_mark_manual(u)
+				_show_marker(world_pos)
+				return
 
 		var hostile := _pick_hostile(world_pos)
 		if hostile != null and _order_attack(live, hostile):
@@ -223,6 +233,7 @@ func _order_right_click(world_pos: Vector2) -> void:
 			var ordered := false
 			for u in live:
 				if u.has_method("mine_at") and u.mine_at(mine):
+					_mark_manual(u)
 					ordered = true
 			if ordered:
 				_show_marker(world_pos)
@@ -241,7 +252,10 @@ func _order_attack(units: Array[Node2D], target: Node2D) -> bool:
 		return false
 
 	if attackers.size() == 1:
-		return attackers[0].attack(target)
+		if attackers[0].attack(target, true):
+			_mark_manual(attackers[0])
+			return true
+		return false
 
 	var target_pos := target.global_position
 	attackers.sort_custom(func(a: Node2D, b: Node2D) -> bool:
@@ -250,14 +264,21 @@ func _order_attack(units: Array[Node2D], target: Node2D) -> bool:
 
 	var count := attackers.size()
 	var start_angle := (attackers[0].global_position - target_pos).angle()
+	# 打建筑时把塔身半径算进去，包围位才会落在塔外
+	var target_reach := 0.0
+	if target.has_method("get_hit_radius"):
+		target_reach = float(target.call("get_hit_radius"))
 	var ordered := false
 	for i in count:
 		var angle := start_angle + TAU * float(i) / float(count)
-		var radius: float = maxf(float(attackers[i].get("attack_range")) - 10.0, 40.0)
+		var radius: float = maxf(
+			float(attackers[i].get("attack_range")) - 10.0 + target_reach, 40.0)
 		if attackers[i].has_method("attack_surround"):
-			if attackers[i].attack_surround(target, angle, radius):
+			if attackers[i].attack_surround(target, angle, radius, true):
+				_mark_manual(attackers[i])
 				ordered = true
-		elif attackers[i].has_method("attack") and attackers[i].attack(target):
+		elif attackers[i].has_method("attack") and attackers[i].attack(target, true):
+			_mark_manual(attackers[i])
 			ordered = true
 	return ordered
 
@@ -277,6 +298,10 @@ func _pick_icon(world_pos: Vector2) -> Node2D:
 	for h in _query(world_pos, tower_mask, true):
 		var c = h.collider
 		if c is Node2D and c.is_in_group("garrison_icon"):
+			var u = c.get("unit")
+			# 只能放出自己阵营的驻军，不能操作敌方塔楼里的人
+			if u is Node2D and u.get("team") != null and int(u.get("team")) != player_team:
+				continue
 			return c
 	return null
 
@@ -311,8 +336,10 @@ func _finish_deploy(world_pos: Vector2) -> void:
 
 	if unit.has_method("move_to"):
 		unit.move_to(world_pos)
+		_mark_manual(unit)
 	elif unit.has_method("walk_out"):
 		unit.walk_out(world_pos)
+		_mark_manual(unit)
 
 	_show_marker(world_pos)
 
@@ -507,11 +534,18 @@ func _order_move(world_pos: Vector2) -> void:
 				best_index = i
 		var chosen: Vector2 = remaining[best_index]
 		u.move_to(chosen)
+		_mark_manual(u)
 		if u.has_method("set_ai_destination"):
 			u.set_ai_destination(chosen)
 		remaining.remove_at(best_index)
 
 	_show_marker(world_pos)
+
+
+## 玩家手动命令优先于默认 AI（尤其是残血逃跑）
+func _mark_manual(unit: Node2D) -> void:
+	if unit != null and unit.has_method("set_manual_control"):
+		unit.set_manual_control()
 
 
 func _show_marker(world_pos: Vector2) -> void:

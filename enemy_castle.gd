@@ -1,36 +1,38 @@
-extends StaticBody2D
-## AI 城堡：和玩家使用完全相同的兵种场景与属性（血量一致，只染红区分），
-## 自己生产矿工挖矿、攒钱出兵，并优先猎杀玩家矿工来断掉玩家收入。
+extends "res://tower.gd"
+## AI 城堡/老家：继承塔楼的血量、占领、驻军、维修与金币；
+## 归属 AI 时自己生产矿工挖矿、攒钱出兵，并优先猎杀玩家矿工断掉玩家收入。
+## 被玩家拆掉后变中立，派 3 个兵占领即可变成玩家的出兵建筑。
 
-@export var team := 1
 @export var max_units := 8
-@export var miner_target := 2
-@export var entrance_offset := Vector2(0, 160)
-@export var walk_out_distance := 100.0
-@export var walk_out_spread := 60.0
+@export var miner_target := 3
 @export var decision_interval := 1.0
-## 主动猎杀玩家矿工的搜索半径
-@export var miner_hunt_radius := 1400.0
+## 主动猎杀玩家矿工的搜索半径（发展型 AI 只在家门口还手）
+@export var miner_hunt_radius := 520.0
 ## 玩家单位离己方矿工这么近就回防
 @export var defend_radius := 520.0
+## 玩家单位进入这个距离才主动交火
+@export var engage_radius := 640.0
+## 战斗单位攒到这个数量才向玩家半场推进；不足时留在家附近发展
+@export var push_army_size := 6
+## 派兵占领中立塔楼的最大距离（要够得着玩家老家）
+@export var capture_radius := 4000.0
 @export var raid_reach := 120.0
 
-var _produce_type := ""
-var _produce_left := 0.0
 var _decision_timer := 0.6
 ## 矿工实例 id -> 正在采的矿，避免多个矿工挤同一座
 var _miner_mine := {}
 
 
 func _ready() -> void:
-	add_to_group("blocking_building")
+	super._ready()
 
 
 func _process(delta: float) -> void:
-	if _produce_type != "":
-		_produce_left -= delta
-		if _produce_left <= 0.0:
-			_finish_production()
+	# 先跑塔楼自己的生产/出塔/产金/维修
+	super._process(delta)
+	# 被玩家占领或变中立后，不再指挥 AI
+	if team != 1:
+		return
 	_decision_timer -= delta
 	if _decision_timer > 0.0:
 		return
@@ -40,15 +42,27 @@ func _process(delta: float) -> void:
 	_maybe_produce()
 
 
+## 城堡贴图本身是红色，按阵营重新染色：敌方保持原图，玩家占领后偏蓝，中立变灰
+func _apply_team_visual() -> void:
+	if _sprite == null:
+		return
+	if team < 0:
+		_sprite.modulate = Color(0.72, 0.74, 0.72, 1.0)
+	elif team == 1:
+		_sprite.modulate = Color.WHITE
+	else:
+		_sprite.modulate = Color(0.55, 0.75, 1.0, 1.0)
+
+
 # ---------- 生产 ----------
 
 func _maybe_produce() -> void:
-	if _produce_type != "":
+	if team != 1 or is_producing():
 		return
 	var miners := _count_type("miner")
 	if miners < miner_target:
 		if Economy.can_afford_team(team, int(UnitTypes.COSTS["miner"])):
-			_start_production("miner")
+			ai_start_production("miner")
 			return
 		if miners == 0:
 			return
@@ -58,7 +72,7 @@ func _maybe_produce() -> void:
 	# 只做当前想要的兵种；买不起就攒钱，避免破坏 2 近战 : 1 远程的比例
 	var preferred := _choose_combat_type()
 	if Economy.can_afford_team(team, int(UnitTypes.COSTS[preferred])):
-		_start_production(preferred)
+		ai_start_production(preferred)
 
 
 ## 近战/远程选择：先保证 2:1 的前排比例，再根据玩家阵容反制
@@ -76,39 +90,12 @@ func _choose_combat_type() -> String:
 	return "sword"
 
 
-func _start_production(unit_type: String) -> void:
-	var cost := int(UnitTypes.COSTS.get(unit_type, 0))
-	if not Economy.spend_team(team, cost):
-		return
-	_produce_type = unit_type
-	_produce_left = float(UnitTypes.PRODUCE_TIMES.get(unit_type, 2.5))
-
-
-func _finish_production() -> void:
-	var unit_type := _produce_type
-	_produce_type = ""
-	var scene: PackedScene = UnitTypes.SCENES[unit_type]
-	var unit: Node2D = scene.instantiate()
-	# 和玩家同一个场景，max_hp / 攻击 / 射程完全相同，只做阵营染色
-	unit.set("team", team)
-	unit.modulate = Color(1.0, 0.5, 0.5, 1.0)
-	get_tree().current_scene.add_child(unit)
-	var gate := global_position + entrance_offset
-	unit.global_position = gate
-	var exit := gate + Vector2(
-		randf_range(-walk_out_spread, walk_out_spread),
-		walk_out_distance + randf_range(0.0, 30.0))
-	if unit.has_method("walk_out"):
-		unit.call("walk_out", exit)
-
-
 # ---------- 矿工 ----------
 
-## AI 矿工优先去玩家那一侧的金矿：离玩家基地比离自家城堡近的矿
+## AI 矿工优先挖自家半场的金矿，自家矿都占了才去玩家半场抢
 func _assign_mining() -> void:
 	var player_base := _player_base_position()
 	var claimed := {}
-	var own_miners := 0
 	var miners: Array = []
 	var units: Array = get_tree().get_nodes_in_group("units")
 	for unit in units:
@@ -119,24 +106,35 @@ func _assign_mining() -> void:
 			var assigned = _miner_mine.get(unit.get_instance_id())
 			if assigned is Node2D and is_instance_valid(assigned):
 				claimed[assigned.get_instance_id()] = true
-				if not _is_player_side_mine(assigned, player_base):
-					own_miners += 1
 			else:
 				_miner_mine.erase(unit.get_instance_id())
+	var own_side_free := _free_own_side_mines(player_base, claimed)
 	for miner in miners:
 		if miner.has_method("is_mining") and miner.call("is_mining"):
 			continue
 		if miner.has_method("is_idle") and not miner.call("is_idle"):
 			continue
-		# 第一个矿工先吃自家矿，后续矿工再去玩家半场抢矿
-		var prefer_player_side := own_miners > 0
+		var prefer_player_side := own_side_free <= 0
 		for mine in _mine_candidates(miner, player_base, claimed, prefer_player_side):
 			if miner.call("mine_at", mine):
 				_miner_mine[miner.get_instance_id()] = mine
 				claimed[mine.get_instance_id()] = true
 				if not _is_player_side_mine(mine, player_base):
-					own_miners += 1
+					own_side_free -= 1
 				break
+
+
+func _free_own_side_mines(player_base: Vector2, claimed: Dictionary) -> int:
+	var n := 0
+	for node in get_tree().get_nodes_in_group("gold_mines"):
+		if not (node is Node2D):
+			continue
+		var mine := node as Node2D
+		if claimed.has(mine.get_instance_id()):
+			continue
+		if not _is_player_side_mine(mine, player_base):
+			n += 1
+	return n
 
 
 func _is_player_side_mine(mine: Node2D, player_base: Vector2) -> bool:
@@ -171,9 +169,16 @@ func _closer_to(a, b, miner) -> bool:
 
 
 func _player_base_position() -> Vector2:
-	var tower := get_tree().get_first_node_in_group("garrisonable")
-	if tower is Node2D:
-		return (tower as Node2D).global_position
+	for node in get_tree().get_nodes_in_group("garrisonable"):
+		if node is Node2D and node.has_meta("player_home"):
+			return (node as Node2D).global_position
+	# 旧烘焙地图没有玩家老家标记时，退而使用任意玩家阵营的塔楼
+	for node in get_tree().get_nodes_in_group("garrisonable"):
+		if not (node is Node2D):
+			continue
+		var t = node.get("team")
+		if t != null and int(t) == 0:
+			return (node as Node2D).global_position
 	return global_position + Vector2(-1600.0, 0.0)
 
 
@@ -185,6 +190,13 @@ func _assign_combat() -> void:
 	for unit in units:
 		if unit is Node2D and _same_team(unit) and bool(unit.get("can_mine")):
 			my_miners.append(unit)
+	# 兵力攒够之前只守家，发展经济和防守，不主动压向玩家半场
+	var pushing := _count_combat_units() >= push_army_size
+	_purge_capture_meta(units)
+	var capture_tower := _pick_neutral_tower() if pushing else null
+	var capture_need := 0
+	if capture_tower != null:
+		capture_need = maxi(0, int(capture_tower.capture_units) - _tower_team_count(capture_tower))
 	for unit in units:
 		if not (unit is Node2D) or not _same_team(unit):
 			continue
@@ -195,9 +207,86 @@ func _assign_combat() -> void:
 		var target := _pick_target(unit, my_miners)
 		if target != null and unit.call("attack", target):
 			continue
-		var raid := _raid_point(unit)
-		if raid != Vector2.ZERO and unit.global_position.distance_to(raid) > raid_reach:
-			unit.call("move_to", raid)
+		# 战斗目标清空后有余力就去占领中立塔楼
+		if capture_need > 0 and capture_tower != null \
+				and _order_tower_capture(unit, capture_tower):
+			capture_need -= 1
+			continue
+		var dest := _raid_point(unit) if pushing else _rally_point()
+		if dest != Vector2.ZERO and unit.global_position.distance_to(dest) > raid_reach:
+			unit.call("move_to", dest)
+
+
+## 离城堡最近、还能占领的中立塔楼
+func _pick_neutral_tower() -> Node2D:
+	var best: Node2D = null
+	var best_dist := capture_radius
+	for node in get_tree().get_nodes_in_group("attackable_buildings"):
+		if not (node is Node2D):
+			continue
+		if not node.has_method("can_be_captured_by") or not node.call("can_be_captured_by", team):
+			continue
+		var d := global_position.distance_to((node as Node2D).global_position)
+		if d <= best_dist:
+			best = node as Node2D
+			best_dist = d
+	return best
+
+
+## 塔里 + 正在赶去的己方单位数量
+func _tower_team_count(tower: Node2D) -> int:
+	var n := 0
+	for unit in tower.get("units"):
+		if unit is Node2D and is_instance_valid(unit) and _same_team(unit):
+			n += 1
+	for unit in get_tree().get_nodes_in_group("units"):
+		if not (unit is Node2D) or not _same_team(unit):
+			continue
+		if unit.get_meta("capture_tower", null) != tower:
+			continue
+		if unit.has_method("is_entering_tower") and unit.call("is_entering_tower", tower):
+			n += 1
+	return n
+
+
+func _order_tower_capture(unit: Node2D, tower: Node2D) -> bool:
+	if unit.get_meta("capture_tower", null) == tower:
+		return false
+	if not unit.has_method("enter_tower"):
+		return false
+	unit.set_meta("capture_tower", tower)
+	unit.call("enter_tower", tower)
+	return true
+
+
+## 塔被抢走/拆掉后，清掉还在赶路的单位身上的占领标记
+func _purge_capture_meta(units: Array) -> void:
+	for unit in units:
+		if not (unit is Node2D) or not _same_team(unit):
+			continue
+		if not unit.has_meta("capture_tower"):
+			continue
+		var tower = unit.get_meta("capture_tower")
+		var still_going: bool = tower is Node2D and is_instance_valid(tower) \
+			and tower.has_method("is_neutral") and tower.call("is_neutral") \
+			and unit.has_method("is_entering_tower") \
+			and unit.call("is_entering_tower", tower)
+		if not still_going:
+			unit.remove_meta("capture_tower")
+
+
+## 兵力不足时回到城堡门口集结待命
+func _rally_point() -> Vector2:
+	return global_position + entrance_offset + Vector2(0.0, RELEASE_WALK_DIST)
+
+
+func _count_combat_units() -> int:
+	var n := 0
+	for unit in get_tree().get_nodes_in_group("units"):
+		var t = unit.get("team")
+		if t != null and int(t) == team and not bool(unit.get("can_mine")):
+			n += 1
+	return n
 
 
 ## 目标优先级：救矿工 > 杀玩家矿工 > 普通玩家单位
@@ -227,15 +316,41 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 			best_dist = d
 	if best != null:
 		return best
-	best_dist = INF
+	var best_score := INF
 	for other in get_tree().get_nodes_in_group("units"):
 		if not _is_enemy(unit, other):
 			continue
 		var d: float = unit.global_position.distance_to((other as Node2D).global_position)
-		if d <= 900.0 and d < best_dist:
+		if d > engage_radius:
+			continue
+		# 距离相近时优先收割残血；权重别太大，避免为了远处残血跑进玩家半场
+		var score := d + _hp_ratio(other) * 150.0
+		if score < best_score:
 			best = other as Node2D
-			best_dist = d
+			best_score = score
+	# 附近没有敌军时，顺手拆玩家归属的塔楼
+	for node in get_tree().get_nodes_in_group("attackable_buildings"):
+		if not (node is Node2D):
+			continue
+		var bt = node.get("team")
+		if bt == null or int(bt) < 0 or int(bt) == team:
+			continue
+		var d: float = unit.global_position.distance_to((node as Node2D).global_position)
+		if d > engage_radius:
+			continue
+		var score := d + _hp_ratio(node) * 150.0
+		if score < best_score:
+			best = node as Node2D
+			best_score = score
 	return best
+
+
+func _hp_ratio(unit: Node) -> float:
+	var h = unit.get("hp")
+	var m = unit.get("max_hp")
+	if h == null or m == null or float(m) <= 0.0:
+		return 1.0
+	return clampf(float(h) / float(m), 0.0, 1.0)
 
 
 ## 没有目标时压向玩家半场的金矿；找不到这种矿就压向玩家基地
