@@ -32,8 +32,8 @@ const WATER_SPEED_FACTOR := 0.55
 const WATER_SINK := 16.0
 const WATER_CLIP_LOCAL_Y := 18.0
 const WATER_SINK_SHADER := preload("res://water_sink.gdshader")
-const DUST_TEXTURE := preload("res://Tiny Swords (Free Pack)/Particle FX/Dust_01.png")
-const WATER_SPLASH_TEXTURE := preload("res://Tiny Swords (Free Pack)/Particle FX/Water Splash.png")
+const DUST_TEXTURE := preload("res://graphics/particles/Dust_01.png")
+const WATER_SPLASH_TEXTURE := preload("res://graphics/particles/Water_Splash.png")
 
 static var _dust_frames: SpriteFrames
 static var _ripple_texture: AtlasTexture
@@ -445,7 +445,7 @@ func _mine_stand_point(mine: Node2D) -> Vector2:
 	var pf := _get_pathfinder()
 	if pf != null and pf.has_method("resolve_open_goal"):
 		var outward: Vector2 = mine.get_meta("outward", Vector2.DOWN)
-		var preferred := mine.global_position + outward * 56.0
+		var preferred := mine.global_position + outward * 64.0
 		stand = pf.resolve_open_goal(preferred, 2)
 		if stand.distance_to(preferred) > 80.0:
 			stand = pf.resolve_open_goal(mine.global_position, 2)
@@ -727,10 +727,14 @@ func _update_mine(delta: float) -> void:
 	if _mine_timer >= mine_duration:
 		_mine_timer = 0.0
 		var economy := get_tree().get_first_node_in_group("economy")
-		if economy != null and economy.has_method("add_gold"):
+		if economy != null:
 			var lo := mini(mine_gold_min, mine_gold_max)
 			var hi := maxi(mine_gold_min, mine_gold_max)
-			economy.add_gold(randi_range(lo, hi))
+			var income := randi_range(lo, hi)
+			if economy.has_method("add_gold_team"):
+				economy.add_gold_team(team, income)
+			elif economy.has_method("add_gold"):
+				economy.add_gold(income)
 
 
 func _shoot_projectile(target: Node2D) -> void:
@@ -781,6 +785,14 @@ func _get_pathfinder() -> Node:
 
 func is_move_ordered() -> bool:
 	return _state == "move"
+
+
+func is_idle() -> bool:
+	return _state == "idle"
+
+
+func is_mining() -> bool:
+	return _state == "mine"
 
 
 ## 接近楼梯时忽略单位间碰撞并专注沿路径走，离开后恢复

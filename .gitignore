@@ -1,6 +1,5 @@
-# Godot 4 缓存文件
+# Godot 4 缓存文件（.import 不是缓存，要提交以保留资源 UID 和导入设置）
 .godot/
-*.import
 export.cfg
 export_presets.cfg
 
@@ -15,3 +14,5 @@ Thumbs.db
 # 日志和依赖
 *.log
 node_modules/
+__pycache__/
+*.pyc

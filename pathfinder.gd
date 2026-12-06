@@ -27,7 +27,20 @@ var _built := false
 func _ready() -> void:
 	add_to_group("pathfinder")
 	await get_tree().process_frame
+	await _wait_for_generator()
 	_build()
+
+
+## 地图可能还在重新生成（编辑器烘焙流程），等生成器就绪再建 A*
+func _wait_for_generator() -> void:
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	var generator := scene.get_node_or_null("MapGenerator")
+	if generator == null or not generator.has_method("is_ready_for_nav"):
+		return
+	while not generator.is_ready_for_nav():
+		await get_tree().process_frame
 
 
 ## blockers: 世界坐标列表，附近格子会临时禁用
@@ -293,7 +306,7 @@ func is_grass(pos: Vector2) -> bool:
 	var cell := _world_cell(pos)
 	if _water_cells.has(cell) or _stair_cells.has(cell):
 		return false
-	if _wall_cells.has(cell) or _stone_cells.has(cell) or _mine_cells.has(cell):
+	if _wall_cells.has(cell) or _stone_cells.has(cell):
 		return false
 	return _id_by_cell.has(cell)
 

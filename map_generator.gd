@@ -36,7 +36,7 @@ const WATER_ROCK_TEXTURES := [
 const BUSH_FRAME_SIZE := 128
 const BUSH_FRAME_COUNT := 8
 const BUSH_SCALE := 1.15
-const TARGET_RIVER_AREA := 800
+const TARGET_RIVER_AREA := 560
 const MAX_RIVER_PATH_LEN := 300
 const RIVER_PATH_SEPARATION := 7.0
 const RELAXED_RIVER_SEPARATION := 3.5
@@ -80,6 +80,10 @@ enum Kind { GROUND, WALL }
 @export var gold_cluster_count := 4
 ## 0 = 每次随机；非 0 = 固定种子，方便复现
 @export var rng_seed := 0
+## false = 使用已烘焙进场景的地图瓦片和 baked_nav_path 导航数据，不再重新生成
+@export var generate_on_start := true
+## 烘焙地图时导出的导航数据（JSON），换机器后寻路仍然可用
+@export_file("*.json") var baked_nav_path := ""
 
 var plateaus_made := 0
 var ramps_made := 0
@@ -127,7 +131,12 @@ var _decor_root: Node2D
 var _grass_source := -1
 var _stair_mask_source := -1
 var _shore_source := -1
+var _stair_mask_image: Image
+var _baked_nav := {}
 var _rng := RandomNumberGenerator.new()
+
+## 楼梯蒙版导出的 PNG；由 tools/bake_map.tscn 首次烘焙时生成，之后直接复用
+const STAIR_MASK_TEXTURE_PATH := "res://graphics/Tileset/tilemap_stair_mask.png"
 
 
 func _ready() -> void:
@@ -137,6 +146,26 @@ func _ready() -> void:
 		push_error("MapGenerator: 找不到 ground 或 ground 没有 TileSet")
 		return
 
+	if not generate_on_start:
+		_restore_baked_groups(get_parent())
+		_load_baked_nav()
+		return
+
+	# 场景里已有上一次烘焙出来的世界节点，等实例化结束后再清掉重生成
+	if get_parent().has_node("terrain_base"):
+		_rebuild_baked.call_deferred()
+		return
+
+	_generate()
+
+
+func _rebuild_baked() -> void:
+	await get_tree().process_frame
+	_clear_baked_world()
+	_generate()
+
+
+func _generate() -> void:
 	if rng_seed == 0:
 		_rng.randomize()
 	else:
@@ -172,6 +201,143 @@ func _ready() -> void:
 	print("MapGenerator: plateaus=", plateaus_made, " ramps=", ramps_made,
 		" carved=", carved_passages, " wall_cells=", _wall_tiles.size(),
 		" gold_mines=", _mine_cells.size())
+
+
+# ---------- 烘焙数据 ----------
+
+## 把当前生成结果里的导航格保存成 JSON，烘焙后的场景运行时不重新生成也能寻路
+func save_baked_nav(path: String) -> void:
+	var nav := get_nav_data()
+	var data := {
+		"map_width": map_width,
+		"map_height": map_height,
+		"plateau": _cells_to_json(nav.get("plateau", {})),
+		"stairs": _cells_to_json(nav.get("stairs", {})),
+		"walls": _cells_to_json(nav.get("walls", {})),
+		"stones": _cells_to_json(nav.get("stones", {})),
+		"mines": _cells_to_json(nav.get("mines", {})),
+		"water": _cells_to_json(nav.get("water", {})),
+		"stair_links": _links_to_json(nav.get("stair_links", {})),
+		"stair_diagonals": _pairs_to_json(nav.get("stair_diagonals", [])),
+	}
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_error("MapGenerator: 无法写入导航数据 " + path)
+		return
+	f.store_string(JSON.stringify(data))
+	f.close()
+	print("MapGenerator: 导航数据已保存 -> ", path)
+
+
+## 楼梯蒙版第一次烘焙时导出成 PNG，之后图集直接引用它
+func save_stair_mask_png(path: String) -> bool:
+	if _stair_mask_image == null or _stair_mask_image.is_empty():
+		return false
+	return _stair_mask_image.save_png(path) == OK
+
+
+## 运行时加的组不会被 PackedScene 存盘，烘焙后按 metadata 补回来
+func _restore_baked_groups(node: Node) -> void:
+	if node.has_meta("map_bush"):
+		node.add_to_group("bush")
+	if node.has_meta("map_gold_mine"):
+		node.add_to_group("gold_mines")
+	for child in node.get_children():
+		_restore_baked_groups(child)
+
+
+func _load_baked_nav() -> void:
+	_baked_nav = {}
+	if baked_nav_path.is_empty() or not FileAccess.file_exists(baked_nav_path):
+		push_error("MapGenerator: 找不到烘焙导航数据 " + baked_nav_path)
+		return
+	var f := FileAccess.open(baked_nav_path, FileAccess.READ)
+	if f == null:
+		push_error("MapGenerator: 无法读取烘焙导航数据 " + baked_nav_path)
+		return
+	var parsed = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(parsed) != TYPE_DICTIONARY:
+		push_error("MapGenerator: 烘焙导航数据格式错误")
+		return
+	map_width = int(parsed.get("map_width", map_width))
+	map_height = int(parsed.get("map_height", map_height))
+	_baked_nav = {
+		"plateau": _json_to_cells(parsed.get("plateau", [])),
+		"stairs": _json_to_cells(parsed.get("stairs", [])),
+		"walls": _json_to_cells(parsed.get("walls", [])),
+		"stones": _json_to_cells(parsed.get("stones", [])),
+		"mines": _json_to_cells(parsed.get("mines", [])),
+		"water": _json_to_cells(parsed.get("water", [])),
+		"stair_links": _json_to_links(parsed.get("stair_links", [])),
+		"stair_diagonals": _json_to_pairs(parsed.get("stair_diagonals", [])),
+	}
+	print("MapGenerator: 使用烘焙地图 ", map_width, "x", map_height)
+
+
+func _cells_to_json(cells: Dictionary) -> Array:
+	var out := []
+	for cell in cells:
+		out.append([cell.x, cell.y])
+	return out
+
+
+func _json_to_cells(entries: Array) -> Dictionary:
+	var out := {}
+	for e in entries:
+		out[Vector2i(int(e[0]), int(e[1]))] = true
+	return out
+
+
+func _links_to_json(links: Dictionary) -> Array:
+	var out := []
+	for cell in links:
+		var target: Vector2i = links[cell]
+		out.append([cell.x, cell.y, target.x, target.y])
+	return out
+
+
+func _json_to_links(entries: Array) -> Dictionary:
+	var out := {}
+	for e in entries:
+		out[Vector2i(int(e[0]), int(e[1]))] = Vector2i(int(e[2]), int(e[3]))
+	return out
+
+
+func _pairs_to_json(pairs: Array) -> Array:
+	var out := []
+	for pair in pairs:
+		var a: Vector2i = pair[0]
+		var b: Vector2i = pair[1]
+		out.append([a.x, a.y, b.x, b.y])
+	return out
+
+
+func _json_to_pairs(entries: Array) -> Array:
+	var out := []
+	for e in entries:
+		out.append([Vector2i(int(e[0]), int(e[1])), Vector2i(int(e[2]), int(e[3]))])
+	return out
+
+
+## 重新生成前清掉上一次烘焙进场景的世界节点
+func _clear_baked_world() -> void:
+	var parent := get_parent()
+	var stale: Array[Node] = []
+	for child in parent.get_children():
+		if child.name in ["terrain_base", "walls", "plateau_foreground", "decorations", "plateau_collision", "EnemyCastle"]:
+			stale.append(child)
+		elif child.has_meta("map_bush") \
+				or (child is AnimatedSprite2D and child.is_in_group("bush")):
+			stale.append(child)
+	for child in stale:
+		parent.remove_child(child)
+		child.queue_free()
+	if _tower_root != null:
+		for child in _tower_root.get_children():
+			_tower_root.remove_child(child)
+			child.queue_free()
+	_ground.clear()
 
 
 # ---------- 地形 ----------
@@ -1155,9 +1321,15 @@ func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 			if fallback_right.x >= 0 and not _mine_cells.has(fallback_right):
 				_add_gold_pile_center(fallback_right, pile_centers)
 
-	# 金矿不能彻底切断两座城堡之间的地面通路
+	# 玩家走不到的金矿（没楼梯的高台、被高台围死的地块）直接去掉
 	var start := left + Vector2i(0, 2)
 	var goal := right + Vector2i(0, 2)
+	_prune_unreachable_mines(start)
+	var missing := gold_cluster_count - _mine_cells.size()
+	if missing > 0:
+		_top_up_reachable_mines(start, zones, protected, pile_centers, missing)
+
+	# 金矿不能彻底切断两座城堡之间的地面通路
 	var guard := 0
 	while not _route_connected(start, goal) and not _mine_cells.is_empty() and guard < 200:
 		guard += 1
@@ -1191,6 +1363,7 @@ func _spawn_gold_mine(cell: Vector2i, variant: int, visual_offset: Vector2, outw
 	spr.z_index = 1
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	spr.add_to_group("gold_mines")
+	spr.set_meta("map_gold_mine", true)
 	spr.set_meta("cell", cell)
 	spr.set_meta("outward", outward)
 	_decor_root.add_child(spr)
@@ -1236,11 +1409,105 @@ func _route_connected(start: Vector2i, goal: Vector2i) -> bool:
 			return true
 		for d in dirs:
 			var n: Vector2i = cell + d
-			if _is_ground(n) and not _stone_cells.has(n) and not _mine_cells.has(n) \
+			if _is_ground(n) and not _stone_cells.has(n) \
 					and not _water_stone_cells.has(n) and not seen.has(n):
 				seen[n] = true
 				queue.append(n)
 	return false
+
+
+## 按寻路同样的规则（平地/水面可走、楼梯斜线连接高台）从起点算可达格
+func _reachable_from(start: Vector2i) -> Dictionary:
+	var reach := {}
+	if not _can_stand(start):
+		return reach
+	var stair_links := {}
+	for pair in _stair_diagonals:
+		var a: Vector2i = pair[0]
+		var b: Vector2i = pair[1]
+		if not stair_links.has(a):
+			stair_links[a] = []
+		stair_links[a].append(b)
+		if not stair_links.has(b):
+			stair_links[b] = []
+		stair_links[b].append(a)
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	var queue: Array[Vector2i] = [start]
+	reach[start] = true
+	while not queue.is_empty():
+		var cell: Vector2i = queue.pop_front()
+		for d in dirs:
+			var n: Vector2i = cell + d
+			if reach.has(n) or not _can_stand(n):
+				continue
+			if _plateau_cells.has(cell) != _plateau_cells.has(n):
+				continue
+			reach[n] = true
+			queue.append(n)
+		for n in stair_links.get(cell, []):
+			if not reach.has(n) and _can_stand(n):
+				reach[n] = true
+				queue.append(n)
+	return reach
+
+
+func _can_stand(cell: Vector2i) -> bool:
+	if cell.x < 0 or cell.x >= map_width or cell.y < 0 or cell.y >= map_height:
+		return false
+	if int(_cells[cell.y][cell.x]) != Kind.GROUND:
+		return false
+	if _stone_cells.has(cell) or _water_stone_cells.has(cell):
+		return false
+	return not _is_wall_cell(cell)
+
+
+## 金矿格本身是障碍，只要旁边有可达的站立格，矿工就能挖
+func _prune_unreachable_mines(start: Vector2i) -> void:
+	var reach := _reachable_from(start)
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]
+	var unreachable: Array[Vector2i] = []
+	for cell in _mine_cells:
+		var ok := false
+		for d in dirs:
+			if reach.has(cell + d):
+				ok = true
+				break
+		if not ok:
+			unreachable.append(cell)
+	for cell in unreachable:
+		_mine_cells.erase(cell)
+		_mine_offsets.erase(cell)
+		_mine_outward.erase(cell)
+	if not unreachable.is_empty():
+		print("MapGenerator: 移除不可达金矿 ", unreachable.size(), " 个")
+
+
+## 被剔除的金矿在可达区域重新补位，保持金矿总数
+func _top_up_reachable_mines(start: Vector2i, zones: Array, protected: Dictionary,
+		pile_centers: Array[Vector2i], missing: int) -> void:
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]
+	var added := 0
+	for _attempt in 300:
+		if added >= missing:
+			break
+		var cell := Vector2i(_rng.randi_range(3, map_width - 4),
+			_rng.randi_range(3, map_height - 4))
+		if _mine_cells.has(cell) or not _gold_center_ok(cell, zones, protected):
+			continue
+		var reach := _reachable_from(start)
+		var ok := false
+		for d in dirs:
+			if reach.has(cell + d):
+				ok = true
+				break
+		if not ok:
+			continue
+		_add_gold_pile_center(cell, pile_centers)
+		added += 1
+	if added > 0:
+		print("MapGenerator: 补位可达金矿 ", added, " 个")
 
 
 func _can_place_bush(x: int, y: int, zones: Array, protected: Dictionary) -> bool:
@@ -1378,6 +1645,7 @@ func _spawn_bush(x: int, y: int, texture_index: int, visual_shift: Vector2) -> v
 	spr.z_index = 0
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	spr.add_to_group("bush")
+	spr.set_meta("map_bush", true)
 	spr.set_meta("hide_radius", 84.0)
 	spr.set_meta("bush_center_offset", Vector2.ZERO)
 	spr.scale = Vector2(BUSH_SCALE, BUSH_SCALE)
@@ -2346,14 +2614,18 @@ func _make_meander_crosses(count: int, cross_len: int, start_cross: int,
 	var lo := float(margin)
 	var hi := float(cross_len - 1 - margin)
 	var anchors: Array[Vector2] = [Vector2(0.0, float(start_cross))]
-	var swings := _rng.randi_range(2, 3)
+	var swings := _rng.randi_range(3, 5)
 	var base_t := 1.0 / float(swings + 1)
 	var first_low := _rng.randf() < 0.5
+	# 整条河整体偏向一侧，避免左右镜像的对称 S 形
+	var side_bias := _rng.randf_range(-0.20, 0.20)
 	for i in range(1, swings + 1):
 		var t := clampf(float(i) * base_t
-			+ _rng.randf_range(-0.15, 0.15) * base_t, 0.08, 0.92)
-		var low := lo + (hi - lo) * _rng.randf_range(0.05, 0.30)
-		var high := lo + (hi - lo) * _rng.randf_range(0.70, 0.95)
+			+ _rng.randf_range(-0.15, 0.15) * base_t, 0.06, 0.94)
+		var low := lo + (hi - lo) * clampf(
+			_rng.randf_range(0.02, 0.40) + side_bias, 0.01, 0.48)
+		var high := lo + (hi - lo) * clampf(
+			_rng.randf_range(0.60, 0.98) + side_bias, 0.52, 0.99)
 		var use_low := first_low if (i % 2) == 1 else not first_low
 		var cross := low if use_low else high
 		anchors.append(Vector2(t, cross))
@@ -2405,31 +2677,63 @@ func _build_meander_river_path(start_cell: Vector2i, end_cell: Vector2i,
 	return path
 
 
+## 河宽只做低频长波变化，避免沿着河道来回一宽一窄地抖
 func _make_river_width_profile(path_len: int) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	if path_len <= 0:
 		return out
-	var count := _rng.randi_range(4, 6)
-	var anchors: Array[Vector2] = []
-	for i in count:
-		var t := float(i) / float(count - 1)
-		var radius := 1.8 + 1.7 * sqrt(_rng.randf())
-		anchors.append(Vector2(t, radius))
+	var base := _rng.randf_range(1.9, 2.3)
+	var wave1 := _rng.randf_range(0.08, 0.18)
+	var freq1 := _rng.randf_range(0.6, 1.2)
+	var phase1 := _rng.randf_range(0.0, TAU)
+	var wave2 := _rng.randf_range(0.02, 0.06)
+	var freq2 := _rng.randf_range(2.0, 3.0)
+	var phase2 := _rng.randf_range(0.0, TAU)
 	for i in path_len:
 		var t := float(i) / float(maxi(path_len - 1, 1))
-		out.append(clampf(_sample_river_curve(anchors, t), 1.8, 3.5))
-	# 邻域平滑 + 限速，禁止河宽快速来回跳变
+		var radius := base + wave1 * sin(TAU * freq1 * t + phase1) \
+			+ wave2 * sin(TAU * freq2 * t + phase2)
+		out.append(clampf(radius, 1.3, 3.1))
+	# 轻微平滑，消掉采样棱角即可，不再靠限速硬压
 	for pass_i in 3:
 		var smoothed := PackedFloat32Array()
 		smoothed.resize(out.size())
 		for i in out.size():
 			var prev := out[maxi(i - 1, 0)]
 			var next := out[mini(i + 1, out.size() - 1)]
-			smoothed[i] = clampf((prev + out[i] * 2.0 + next) * 0.25, 1.8, 3.5)
+			smoothed[i] = clampf((prev + out[i] * 2.0 + next) * 0.25, 1.3, 3.1)
 		out = smoothed
-	for i in range(1, out.size()):
-		out[i] = clampf(out[i], out[i - 1] - 0.05, out[i - 1] + 0.05)
 	return out
+
+
+## 河流整体越像左右镜像、越贴近中线，评分越差，避免生成轴对称水带
+func _river_symmetry_penalty(fills: Dictionary, start_cell: Vector2i,
+		end_cell: Vector2i) -> float:
+	var penalty := 0.0
+	var mirror_hits := 0
+	for cell in fills:
+		if fills.has(Vector2i(map_width - 1 - cell.x, cell.y)):
+			mirror_hits += 1
+	var mirror := float(mirror_hits) / float(maxi(fills.size(), 1))
+	if mirror > 0.35:
+		penalty += (mirror - 0.35) * 30.0
+	var dx := absi(end_cell.x - start_cell.x)
+	var dy := absi(end_cell.y - start_cell.y)
+	if dy > dx * 2:
+		var mean_x := 0.0
+		for cell in fills:
+			mean_x += cell.x
+		mean_x /= float(maxi(fills.size(), 1))
+		if absf(mean_x - (map_width - 1) * 0.5) < map_width * 0.05:
+			penalty += 2.0
+	elif dx > dy * 2:
+		var mean_y := 0.0
+		for cell in fills:
+			mean_y += cell.y
+		mean_y /= float(maxi(fills.size(), 1))
+		if absf(mean_y - (map_height - 1) * 0.5) < map_height * 0.05:
+			penalty += 2.0
+	return penalty
 
 
 func _river_fill_variable(path: Array[Vector2i], widths: PackedFloat32Array,
@@ -2495,11 +2799,15 @@ func _find_irregular_river_candidate(zones: Array,
 		if fills.size() < TARGET_RIVER_AREA:
 			continue
 		var ratio := float(fills.size()) / float(maxi(path.size(), 1))
-		var score := absf(ratio - 6.0)
+		var score := absf(ratio - 4.8)
+		score += _river_symmetry_penalty(fills, start_cell, end_cell)
+		# 对穿整张图的河最容易形成中轴对称的“水墙”，轻微降权
+		if (start_edge + 2) % 4 == end_edge:
+			score += 1.5
 		if path.size() < 150:
 			score += float(150 - path.size()) / 40.0
-		if fills.size() > 1100:
-			score += float(fills.size() - 1100) / 400.0
+		if fills.size() > 950:
+			score += float(fills.size() - 950) / 400.0
 		if var_fills.is_empty() or score < var_score \
 				or (absf(score - var_score) < 0.01 and path.size() > var_path.size()):
 			var_fills = fills
@@ -2733,22 +3041,28 @@ func _ensure_stair_mask_source() -> void:
 	if _masked_stair_cells.is_empty():
 		_stair_mask_source = 0
 		return
-	var atlas := _atlas_source()
-	if atlas == null:
-		_stair_mask_source = 0
-		return
-	var img := atlas.texture.get_image().duplicate()
-	if img.is_compressed():
-		img.decompress()
-	img.convert(Image.FORMAT_RGBA8)
-	for coords in [RAMP_LEFT_TOP, RAMP_LEFT_BOTTOM, RAMP_RIGHT_TOP, RAMP_RIGHT_BOTTOM]:
-		_mask_stair_rock(img, coords)
-	_compose_stair_mid(img, RAMP_LEFT_TOP, RAMP_LEFT_BOTTOM, STAIR_MID_LEFT)
-	_compose_stair_mid(img, RAMP_RIGHT_TOP, RAMP_RIGHT_BOTTOM, STAIR_MID_RIGHT)
+	var tex: Texture2D = null
+	if ResourceLoader.exists(STAIR_MASK_TEXTURE_PATH):
+		tex = load(STAIR_MASK_TEXTURE_PATH)
+	if tex == null:
+		var atlas := _atlas_source()
+		if atlas == null:
+			_stair_mask_source = 0
+			return
+		var img := atlas.texture.get_image().duplicate()
+		if img.is_compressed():
+			img.decompress()
+		img.convert(Image.FORMAT_RGBA8)
+		for coords in [RAMP_LEFT_TOP, RAMP_LEFT_BOTTOM, RAMP_RIGHT_TOP, RAMP_RIGHT_BOTTOM]:
+			_mask_stair_rock(img, coords)
+		_compose_stair_mid(img, RAMP_LEFT_TOP, RAMP_LEFT_BOTTOM, STAIR_MID_LEFT)
+		_compose_stair_mid(img, RAMP_RIGHT_TOP, RAMP_RIGHT_BOTTOM, STAIR_MID_RIGHT)
+		_stair_mask_image = img
+		tex = ImageTexture.create_from_image(img)
 	var src := TileSetAtlasSource.new()
-	src.texture = ImageTexture.create_from_image(img)
+	src.texture = tex
 	src.texture_region_size = Vector2i(64, 64)
-	var size: Vector2i = img.get_size()
+	var size: Vector2i = tex.get_size()
 	for y in int(size.y / 64):
 		for x in int(size.x / 64):
 			src.create_tile(Vector2i(x, y))
@@ -2787,17 +3101,12 @@ func _ensure_grass_source() -> void:
 	if atlas == null:
 		_grass_source = 0
 		return
-	var img := atlas.texture.get_image()
-	if img == null:
-		_grass_source = 0
-		return
-	# 整张地图先铺满草地
-	if img.is_compressed():
-		img.decompress()
-	img.convert(Image.FORMAT_RGBA8)
-	var patch := img.get_region(GRASS_REGION)
+	# 整张地图先铺满草地。用 AtlasTexture 引用原图集，烘焙存盘后不会丢图
+	var patch := AtlasTexture.new()
+	patch.atlas = atlas.texture
+	patch.region = Rect2(GRASS_REGION)
 	var src := TileSetAtlasSource.new()
-	src.texture = ImageTexture.create_from_image(patch)
+	src.texture = patch
 	src.texture_region_size = Vector2i(64, 64)
 	src.create_tile(Vector2i.ZERO)
 	_grass_source = _ground.tile_set.add_source(src)
@@ -2880,7 +3189,16 @@ func _cell_world(cell: Vector2i) -> Vector2:
 # ---------- 导航与碰撞 ----------
 
 ## 给寻路和碰撞用：哪些格是高台、哪些是楼梯、楼梯上下连接、哪些是墙
+## 寻路构建前先等地图生成/烘焙导航就绪
+func is_ready_for_nav() -> bool:
+	if not generate_on_start:
+		return true
+	return not _cells.is_empty()
+
+
 func get_nav_data() -> Dictionary:
+	if not _baked_nav.is_empty():
+		return _baked_nav
 	var walls := {}
 	for y in map_height:
 		for x in map_width:
@@ -2891,8 +3209,7 @@ func get_nav_data() -> Dictionary:
 		walls[cell] = true
 	for cell in _water_stone_cells:
 		walls[cell] = true
-	for cell in _mine_cells:
-		walls[cell] = true
+	# 金矿不阻挡移动，只作为挖矿点；矿工站旁边挖
 	var low_stones := _stone_cells.duplicate()
 	for cell in _water_stone_cells:
 		low_stones[cell] = true
@@ -2954,13 +3271,6 @@ func _build_collision() -> void:
 		water_cs.shape = water_shape
 		water_cs.position = _cell_world(cell)
 		body.add_child(water_cs)
-	for cell in _mine_cells:
-		var mine_shape := RectangleShape2D.new()
-		mine_shape.size = Vector2(tile)
-		var mine_cs := CollisionShape2D.new()
-		mine_cs.shape = mine_shape
-		mine_cs.position = _cell_world(cell)
-		body.add_child(mine_cs)
 
 	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	for cell in _plateau_cells:

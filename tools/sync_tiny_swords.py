@@ -26,6 +26,8 @@ ASSETS = {
     "Units/Blue Units/Archer/Archer_Shoot.png": "graphics/player/Archer_Shoot.png",
     "Units/Blue Units/Archer/Arrow.png": "graphics/player/Arrow.png",
     "Buildings/Red Buildings/Tower.png": "graphics/buildings/EnemyTower.png",
+    "Particle FX/Dust_01.png": "graphics/particles/Dust_01.png",
+    "Particle FX/Water Splash.png": "graphics/particles/Water_Splash.png",
 }
 
 

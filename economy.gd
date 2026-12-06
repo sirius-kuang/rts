@@ -4,15 +4,52 @@ extends Node
 signal gold_changed(total: int)
 ## 只有挖矿等实际收入发这个信号，界面用它弹 +n
 signal gold_gained(amount: int)
+## AI 钱包变化（1v1 里除玩家外的阵营共用）
+signal ai_gold_changed(total: int)
 
 @export var starting_gold := 150
+@export var ai_starting_gold := 150
 
 var gold := 0
+var ai_gold := 0
 
 
 func _ready() -> void:
 	add_to_group("economy")
 	gold = starting_gold
+	ai_gold = ai_starting_gold
+
+
+func team_gold(team: int) -> int:
+	return gold if team == 0 else ai_gold
+
+
+func can_afford_team(team: int, amount: int) -> bool:
+	return team_gold(team) >= amount
+
+
+## 按阵营扣钱：0 = 玩家，其它 = AI
+func spend_team(team: int, amount: int) -> bool:
+	if amount <= 0:
+		return true
+	if team == 0:
+		return spend(amount)
+	if ai_gold < amount:
+		return false
+	ai_gold -= amount
+	ai_gold_changed.emit(ai_gold)
+	return true
+
+
+## 按阵营收钱：挖矿用这个，AI 矿工的收入进 AI 钱包
+func add_gold_team(team: int, amount: int) -> void:
+	if amount <= 0:
+		return
+	if team == 0:
+		add_gold(amount)
+		return
+	ai_gold += amount
+	ai_gold_changed.emit(ai_gold)
 
 
 func can_afford(amount: int) -> bool:
