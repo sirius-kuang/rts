@@ -1,0 +1,19 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://enemy_castle.gd" id="1_castle"]
+[ext_resource type="Texture2D" path="res://graphics/buildings/EnemyTower.png" id="2_tex"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_castle"]
+size = Vector2(118, 178)
+
+[node name="EnemyCastle" type="StaticBody2D"]
+collision_layer = 1
+collision_mask = 1
+script = ExtResource("1_castle")
+
+[node name="Sprite2D" type="Sprite2D" parent="."]
+texture = ExtResource("2_tex")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+position = Vector2(0, 8)
+shape = SubResource("RectangleShape2D_castle")
