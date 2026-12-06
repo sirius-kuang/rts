@@ -15,6 +15,9 @@ signal production_finished(unit: Node2D, unit_type: String)
 
 const RELEASE_INTERVAL := 0.7
 const RELEASE_WALK_DIST := 90.0
+const ICON_SCENE = preload("res://garrison_icon.tscn")
+## 图标之间的间距。Icons 节点做了 1/zoom 缩放，所以这里的单位等于屏幕像素。
+const ICON_GAP := 46.0
 ## 出塔后的落脚点横向错开，三个一组形成小堆，避免排成一条线互相顶
 const WALK_SLOTS := [0.0, -52.0, 52.0]
 
@@ -30,10 +33,19 @@ var _release_busy := false
 var _release_timer := 0.0
 var _walk_slot := 0
 
+@onready var _icons: Node2D = $Icons
+
 
 func _ready() -> void:
 	add_to_group("garrisonable")
 	add_to_group("blocking_building")
+
+	# 塔顶图标是屏幕级 UI：用 1/zoom 抵消相机缩放，图标才会保持恒定大小
+	var cam := get_viewport().get_camera_2d()
+	if cam != null and cam.zoom.x > 0.0:
+		_icons.scale = Vector2.ONE / cam.zoom.x
+
+	_rebuild_icons()
 
 
 func is_full() -> bool:
@@ -82,7 +94,17 @@ func store(unit: Node2D) -> bool:
 	unit.set_deferred("collision_mask", 0)
 
 	unit_stored.emit(unit, units.size())
+	_rebuild_icons()
 	return true
+
+
+## 放出指定单位（供塔顶图标点击使用）。
+## 只负责把单位从"被收容"状态恢复到场上的门口，之后由调用方自己下 walk_out/move_to。
+func release(unit: Node2D) -> bool:
+	var idx := units.find(unit)
+	if idx < 0:
+		return false
+	return _release_one(idx) != null
 
 
 func release_all() -> void:
@@ -172,10 +194,29 @@ func _release_one(index: int) -> Node2D:
 	unit.remove_meta("stored_layer")
 	unit.remove_meta("stored_mask")
 	unit_released.emit(unit, units.size())
+	_rebuild_icons()
 	return unit
 
 
 # ---------- 生产 ----------
+
+# ---------- 塔顶图标 ----------
+
+func _rebuild_icons() -> void:
+	if _icons == null:
+		return
+
+	for c in _icons.get_children():
+		_icons.remove_child(c)
+		c.queue_free()
+
+	var n := units.size()
+	for i in n:
+		var icon = ICON_SCENE.instantiate()
+		_icons.add_child(icon)
+		icon.unit = units[i]
+		icon.position = Vector2((i - (n - 1) * 0.5) * ICON_GAP, 0.0)
+
 
 func is_producing() -> bool:
 	return _production_type != ""

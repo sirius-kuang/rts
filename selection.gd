@@ -31,6 +31,12 @@ class SelectionOverlay extends Node2D:
 @export var formation_spacing := 80.0
 
 var _selected: Array[Node2D] = []
+
+enum Mode { NORMAL, DEPLOY }
+var _mode: int = Mode.NORMAL
+var _deploy_icon: Node2D = null
+var _deploy_unit: Node2D = null
+var _deploy_tower: Node2D = null
 var _marker_pos := Vector2.ZERO
 var _marker_left := 0.0
 var _dragging := false
@@ -159,6 +165,19 @@ func _finish_left_release(screen_pos: Vector2) -> void:
 
 
 func _on_left_click(world_pos: Vector2) -> void:
+	# 0) 正在等出塔落点：点哪里就把那个单位放到哪里
+	if _mode == Mode.DEPLOY:
+		_finish_deploy(world_pos)
+		return
+
+	# 1) 先判驻军图标 —— 图标压在塔身上，必须先于塔判定，否则永远点不到图标
+	var icon := _pick_icon(world_pos)
+	if icon != null:
+		var u = icon.get("unit")
+		if u is Node2D:
+			_begin_deploy(icon, u)
+			return
+
 	var panel = get_tree().get_first_node_in_group("tower_panel")
 	var tower := _pick_tower(world_pos)
 
@@ -178,6 +197,11 @@ func _on_left_click(world_pos: Vector2) -> void:
 # ---------- 右键 ----------
 
 func _order_right_click(world_pos: Vector2) -> void:
+	# 出塔选点状态：右键 = 取消，不下任何移动命令
+	if _mode == Mode.DEPLOY:
+		_cancel_deploy()
+		return
+
 	var live := _live_selected()
 
 	if not live.is_empty():
@@ -236,6 +260,74 @@ func _order_attack(units: Array[Node2D], target: Node2D) -> bool:
 		elif attackers[i].has_method("attack") and attackers[i].attack(target):
 			ordered = true
 	return ordered
+
+
+# ---------- 出塔：点塔顶图标 → 再点地图选落点 ----------
+
+## 从图标往上找它所属的塔
+func _find_tower(n: Node) -> Node2D:
+	while n != null:
+		if n is Node2D and n.is_in_group("garrisonable"):
+			return n
+		n = n.get_parent()
+	return null
+
+
+func _pick_icon(world_pos: Vector2) -> Node2D:
+	for h in _query(world_pos, tower_mask, true):
+		var c = h.collider
+		if c is Node2D and c.is_in_group("garrison_icon"):
+			return c
+	return null
+
+
+func _begin_deploy(icon: Node2D, unit: Node2D) -> void:
+	_mode = Mode.DEPLOY
+	_deploy_icon = icon
+	_deploy_unit = unit
+	_deploy_tower = _find_tower(icon)
+
+	# 收起训练面板，免得挡住要点的地图
+	var panel = get_tree().get_first_node_in_group("tower_panel")
+	if panel != null:
+		panel.close()
+
+	icon.modulate = Color(0.4, 1.0, 0.4)      # 提示：正在等这个单位选落点
+
+
+func _finish_deploy(world_pos: Vector2) -> void:
+	var unit := _deploy_unit
+	var tower := _deploy_tower
+	_clear_deploy()
+
+	if unit == null or not is_instance_valid(unit):
+		return
+
+	# 先把单位从塔里放出来（恢复可见、物理、可选），再让它走过去
+	if tower != null and is_instance_valid(tower) and tower.has_method("release"):
+		var released = tower.call("release", unit)
+		if not released:
+			return
+
+	if unit.has_method("move_to"):
+		unit.move_to(world_pos)
+	elif unit.has_method("walk_out"):
+		unit.walk_out(world_pos)
+
+	_show_marker(world_pos)
+
+
+func _cancel_deploy() -> void:
+	_clear_deploy()
+
+
+func _clear_deploy() -> void:
+	if _deploy_icon != null and is_instance_valid(_deploy_icon):
+		_deploy_icon.modulate = Color.WHITE
+	_deploy_icon = null
+	_deploy_unit = null
+	_deploy_tower = null
+	_mode = Mode.NORMAL
 
 
 func _pick_tower(world_pos: Vector2) -> Node2D:

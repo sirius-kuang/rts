@@ -6,6 +6,7 @@
 [ext_resource type="Texture2D" path="res://graphics/player/Archer_Shoot.png" id="4_xw9ts"]
 [ext_resource type="PackedScene" path="res://arrow.tscn" id="5_arrow"]
 [ext_resource type="Script" path="res://unit_behavior.gd" id="6_behavior"]
+[ext_resource type="PackedScene" path="res://health_bar.tscn" id="7_hp"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_pqb02"]
 atlas = ExtResource("1_ng0wg")
@@ -197,3 +198,6 @@ flip_h = true
 [node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1018570968]
 position = Vector2(0, -12)
 shape = SubResource("CircleShape2D_unit")
+
+[node name="HealthBar" parent="." instance=ExtResource("7_hp")]
+position = Vector2(8.5, -96)
