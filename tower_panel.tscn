@@ -17,12 +17,66 @@ theme_override_constants/margin_bottom = 12
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Title" type="Label" parent="Margin/VBox" unique_id=76767471]
+[node name="TopBar" type="HBoxContainer" parent="Margin/VBox"]
 layout_mode = 2
-text = "训练"
+theme_override_constants/separation = 4
+mouse_filter = 0
+
+[node name="Title" type="Label" parent="Margin/VBox/TopBar" unique_id=76767471]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+text = "塔"
+
+[node name="Close" type="Button" parent="Margin/VBox/TopBar"]
+custom_minimum_size = Vector2(28, 0)
+layout_mode = 2
+focus_mode = 0
+tooltip_text = "关闭"
+flat = true
+text = "×"
 
 [node name="SepA" type="HSeparator" parent="Margin/VBox" unique_id=1364936205]
 layout_mode = 2
+
+[node name="Count" type="Label" parent="Margin/VBox" unique_id=1051457044]
+layout_mode = 2
+text = "驻军 0 / 3"
+
+[node name="Slots" type="VBoxContainer" parent="Margin/VBox" unique_id=2081035240]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="Slot1" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=1540920300]
+visible = false
+layout_mode = 2
+
+[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot1" unique_id=967628536]
+layout_mode = 2
+text = "单位 1"
+
+[node name="Slot2" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=74320567]
+visible = false
+layout_mode = 2
+
+[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot2" unique_id=102164308]
+layout_mode = 2
+text = "单位 2"
+
+[node name="Slot3" type="HBoxContainer" parent="Margin/VBox/Slots" unique_id=1381016191]
+visible = false
+layout_mode = 2
+
+[node name="Name" type="Label" parent="Margin/VBox/Slots/Slot3" unique_id=1473816900]
+layout_mode = 2
+text = "单位 3"
+
+[node name="SepB" type="HSeparator" parent="Margin/VBox" unique_id=1411666772]
+layout_mode = 2
+
+[node name="ProduceLabel" type="Label" parent="Margin/VBox" unique_id=1319483523]
+layout_mode = 2
+text = "生产"
 
 [node name="ProduceRow" type="HBoxContainer" parent="Margin/VBox" unique_id=1210999397]
 layout_mode = 2
@@ -36,12 +90,18 @@ text = "剑士"
 [node name="arrow" type="Button" parent="Margin/VBox/ProduceRow" unique_id=2046525317]
 layout_mode = 2
 size_flags_horizontal = 3
-disabled = true
-text = "弓箭手"
+text = "弓箭手 100"
+
+[node name="miner" type="Button" parent="Margin/VBox/ProduceRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "矿工 50"
 
 [node name="Progress" type="ProgressBar" parent="Margin/VBox" unique_id=1245989162]
 custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
+max_value = 1.0
+step = 0.001
 show_percentage = false
 
 [node name="SepC" type="HSeparator" parent="Margin/VBox" unique_id=1542047470]
@@ -51,10 +111,8 @@ layout_mode = 2
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="Close" type="Button" parent="Margin/VBox/Footer" unique_id=770928983]
+[node name="ReleaseAll" type="Button" parent="Margin/VBox/Footer" unique_id=1147298700]
 layout_mode = 2
 size_flags_horizontal = 3
-text = "关闭"
-
-[connection signal="pressed" from="Margin/VBox/ProduceRow/sword" to="." method="_on_sword_pressed"]
-[connection signal="pressed" from="Margin/VBox/Footer/Close" to="." method="close"]
+disabled = true
+text = "全部放出"
