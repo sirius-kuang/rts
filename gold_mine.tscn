@@ -1,0 +1,18 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://gold_mine.gd" id="1_mine"]
+[ext_resource type="Texture2D" path="res://graphics/decorations/gold/GoldStone1.png" id="2_tex"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_mine"]
+radius = 34.0
+
+[node name="GoldMine" type="StaticBody2D"]
+collision_layer = 32
+collision_mask = 0
+script = ExtResource("1_mine")
+
+[node name="Sprite2D" type="Sprite2D" parent="."]
+texture = ExtResource("2_tex")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("CircleShape2D_mine")

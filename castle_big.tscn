@@ -1,0 +1,44 @@
+[gd_scene format=3 uid="uid://j82882nr56yi"]
+
+[ext_resource type="Script" uid="uid://1wsxj8a58fi8" path="res://enemy_tower.gd" id="1_castle"]
+[ext_resource type="Texture2D" uid="uid://13arinpt1sj4" path="res://graphics/buildings/EnemyCastle_big.png" id="2_tex"]
+[ext_resource type="PackedScene" path="res://health_bar.tscn" id="3_hp"]
+[ext_resource type="PackedScene" path="res://castle_big_blue.tscn" id="4_captured"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_castle"]
+size = Vector2(310, 162)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_click"]
+size = Vector2(320, 250)
+
+[node name="CastleBig" type="StaticBody2D" unique_id=1425970981]
+collision_layer = 16
+collision_mask = 0
+script = ExtResource("1_castle")
+capture_time = 10.0
+captured_scene = ExtResource("4_captured")
+is_main = true
+max_hp = 1200.0
+raid_speed_scale = 2.0
+raid_squad = Array[String](["sword", "archer"])
+
+[node name="Sprite2D" type="Sprite2D" parent="." unique_id=201538978]
+texture = ExtResource("2_tex")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1863479465]
+position = Vector2(0, 29)
+shape = SubResource("RectangleShape2D_castle")
+
+[node name="HealthBar" parent="." unique_id=582951341 instance=ExtResource("3_hp")]
+position = Vector2(0, -120)
+
+[node name="ClickArea" type="Area2D" parent="." unique_id=1994764182]
+collision_layer = 16
+collision_mask = 0
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="ClickArea" unique_id=1572451044]
+shape = SubResource("RectangleShape2D_click")
+
+[node name="Icons" type="Node2D" parent="."]
+z_index = 3
+position = Vector2(0, -150)

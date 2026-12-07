@@ -1,0 +1,14 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://bush.gd" id="1_bush"]
+[ext_resource type="Texture2D" path="res://graphics/decorations/bushes/Bushe1.png" id="2_tex"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_bush"]
+atlas = ExtResource("2_tex")
+region = Rect2(0, 0, 128, 128)
+
+[node name="Bush" type="Node2D"]
+script = ExtResource("1_bush")
+
+[node name="Sprite2D" type="Sprite2D" parent="."]
+texture = SubResource("AtlasTexture_bush")

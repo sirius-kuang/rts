@@ -12,7 +12,7 @@ shader_parameter/bg_color = Color(0.30, 0.36, 0.33, 1)
 radius = 23.0
 
 [node name="GarrisonIcon" type="Area2D"]
-collision_layer = 1
+collision_layer = 16
 collision_mask = 0
 script = ExtResource("1_icon")
 

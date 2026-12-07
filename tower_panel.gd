@@ -213,7 +213,7 @@ func _refresh() -> void:
 			minus.visible = queued > 0
 
 
-func _on_gold_changed(_total: int) -> void:
+func _on_gold_changed(_team: int, _total: int) -> void:
 	if visible and _tower != null and is_instance_valid(_tower):
 		_refresh()
 

@@ -19,6 +19,6 @@ const PRODUCE_TIMES := {
 }
 const COSTS := {
 	"sword": 75,
-	"archer": 100,
+	"archer": 125,
 	"miner": 50,
 }

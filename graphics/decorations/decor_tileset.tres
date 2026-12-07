@@ -1,0 +1,41 @@
+[gd_resource type="TileSet" format=3 uid="uid://dvulxjoc8nr3u"]
+
+[ext_resource type="Texture2D" uid="uid://chw2avxe56qxv" path="res://graphics/decorations/gold_sheet.png" id="1_gold"]
+[ext_resource type="Texture2D" uid="uid://b4qtegxb0ctqa" path="res://graphics/decorations/bushes/Bushe1.png" id="2_bush"]
+[ext_resource type="Texture2D" uid="uid://ddd2d2wri5jxw" path="res://graphics/decorations/rock_sheet.png" id="3_rock"]
+
+[sub_resource type="TileSetAtlasSource" id="src_gold"]
+texture = ExtResource("1_gold")
+texture_region_size = Vector2i(128, 128)
+0:0/0 = 0
+1:0/0 = 0
+2:0/0 = 0
+3:0/0 = 0
+4:0/0 = 0
+5:0/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="src_bush"]
+texture = ExtResource("2_bush")
+texture_region_size = Vector2i(128, 128)
+0:0/0 = 0
+1:0/0 = 0
+2:0/0 = 0
+3:0/0 = 0
+4:0/0 = 0
+5:0/0 = 0
+6:0/0 = 0
+7:0/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="src_rock"]
+texture = ExtResource("3_rock")
+texture_region_size = Vector2i(128, 128)
+0:0/0 = 0
+1:0/0 = 0
+2:0/0 = 0
+3:0/0 = 0
+
+[resource]
+tile_size = Vector2i(128, 128)
+sources/0 = SubResource("src_gold")
+sources/1 = SubResource("src_bush")
+sources/2 = SubResource("src_rock")

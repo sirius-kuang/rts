@@ -172,7 +172,7 @@ use_unit_destination = true
 
 [node name="Warrior" type="RigidBody2D"]
 collision_layer = 4
-collision_mask = 7
+collision_mask = 61
 mass = 1.4
 gravity_scale = 0.0
 lock_rotation = true
@@ -181,7 +181,7 @@ unit_type = "sword"
 idle_animation = "idle"
 run_animation = "run"
 attack_animation = "attack"
-max_hp = 100.0
+max_hp = 260.0
 attack_damage = 25.0
 attack_range = 96.0
 attack_cooldown = 0.8

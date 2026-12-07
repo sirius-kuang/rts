@@ -59,9 +59,12 @@ down={
 
 [layer_names]
 
-2d_physics/layer_1="terrain"
+2d_physics/layer_1="ground1"
 2d_physics/layer_2="water"
 2d_physics/layer_3="player"
+2d_physics/layer_4="ground2"
+2d_physics/layer_5="wall"
+2d_physics/layer_6="stone"
 
 [physics]
 

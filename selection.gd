@@ -20,7 +20,7 @@ class SelectionOverlay extends Node2D:
 			draw_arc(p, 16.0, 0.0, TAU, 28, Color(0.4, 1.0, 0.5, a), 2.0)
 			draw_circle(p, 2.5, Color(0.4, 1.0, 0.5, a))
 
-@export var tower_mask: int = 1
+@export var tower_mask: int = 16
 ## 点击单位/敌人的世界像素容差
 @export var click_radius := 56.0
 @export var player_team := 0
@@ -342,6 +342,7 @@ func _pick_tower(world_pos: Vector2) -> Node2D:
 
 
 func _pick_hostile(world_pos: Vector2) -> Node2D:
+	# 先按距离找小体积单位
 	var best: Node2D = null
 	var best_dist := click_radius
 	for node in get_tree().get_nodes_in_group("units"):
@@ -355,7 +356,23 @@ func _pick_hostile(world_pos: Vector2) -> Node2D:
 		if t != null and int(t) != player_team:
 			best = unit
 			best_dist = dist
-	return best
+	if best != null:
+		return best
+
+	# 再按物理碰撞盒找建筑：城堡这类大体积目标，点身体任意位置都能选中
+	for h in _query(world_pos, tower_mask, true):
+		var c = h.collider
+		if not (c is Node2D):
+			continue
+		var candidate := c as Node2D
+		if candidate.get("team") == null:
+			var parent := candidate.get_parent()
+			if parent is Node2D:
+				candidate = parent
+		var t2 = candidate.get("team")
+		if t2 != null and int(t2) != player_team:
+			return candidate
+	return null
 
 
 func _pick_gold_mine(world_pos: Vector2) -> Node2D:

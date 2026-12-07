@@ -8,6 +8,17 @@ signal production_progress(ratio: float)
 signal production_finished(unit: Node2D, unit_type: String)
 
 @export var capacity := 3
+## 建筑所属阵营：0 = 玩家，1 = 敌人。敌人靠这个判断要不要打它。
+@export var team := 0
+@export var max_hp := 600.0
+## 这座塔每秒产出多少金币（进入所属阵营的账户）
+@export var gold_per_second := 5.0
+
+var hp := 0.0
+## 这座塔在 Economy 里的收入登记键
+var _income_key := ""
+## 塔满时产出的单位先在门口待命，等有空位再进塔
+var _pending_unit: Node2D = null
 ## 塔底入口相对塔原点的偏移（要能让碰撞圆完全避开塔身）
 @export var entrance_offset := Vector2(0, 160)
 ## 出塔行走方向额外随机偏转（度），避免多个兵走成完全重合的直线
@@ -16,6 +27,10 @@ signal production_finished(unit: Node2D, unit_type: String)
 const RELEASE_INTERVAL := 0.7
 const RELEASE_WALK_DIST := 90.0
 const ICON_SCENE = preload("res://garrison_icon.tscn")
+## 驻军头像按兵种区分（从各单位 Idle 贴图切的第一帧）
+const PORTRAIT_SWORD := preload("res://graphics/ui/portrait_sword.png")
+const PORTRAIT_ARCHER := preload("res://graphics/ui/portrait_archer.png")
+const PORTRAIT_MINER := preload("res://graphics/ui/portrait_miner.png")
 ## 图标之间的间距。Icons 节点做了 1/zoom 缩放，所以这里的单位等于屏幕像素。
 const ICON_GAP := 46.0
 ## 出塔后的落脚点横向错开，三个一组形成小堆，避免排成一条线互相顶
@@ -39,6 +54,14 @@ var _walk_slot := 0
 func _ready() -> void:
 	add_to_group("garrisonable")
 	add_to_group("blocking_building")
+	# 加入 units 组，敌方单位才会把它当攻击目标
+	add_to_group("units")
+	add_to_group("player_tower")
+	hp = max_hp
+
+	# 塔持续产出金币
+	_income_key = "tower_%d" % get_instance_id()
+	Economy.set_income(team, _income_key, gold_per_second)
 
 	# 塔顶图标是屏幕级 UI：用 1/zoom 抵消相机缩放，图标才会保持恒定大小
 	var cam := get_viewport().get_camera_2d()
@@ -46,6 +69,32 @@ func _ready() -> void:
 		_icons.scale = Vector2.ONE / cam.zoom.x
 
 	_rebuild_icons()
+
+
+## 受到攻击：把驻军全部放出来迎击
+func take_damage(amount: float) -> void:
+	if hp <= 0.0:
+		return
+	hp -= amount
+	release_all()
+	if hp <= 0.0:
+		_die()
+
+
+func _die() -> void:
+	Economy.clear_income(team, _income_key)
+	remove_from_group("units")
+	remove_from_group("garrisonable")
+	remove_from_group("blocking_building")
+	# 塔没了，寻路要立刻放开它占的格子
+	var pf := get_tree().get_first_node_in_group("pathfinder")
+	if pf != null and pf.has_method("rebuild"):
+		pf.rebuild()
+	for u in units:
+		if is_instance_valid(u):
+			u.queue_free()
+	units.clear()
+	queue_free()
 
 
 func is_full() -> bool:
@@ -190,7 +239,7 @@ func _release_one(index: int) -> Node2D:
 	unit.add_to_group("units")
 	unit.add_to_group("selectable")
 	unit.set_deferred("collision_layer", int(unit.get_meta("stored_layer", 4)))
-	unit.set_deferred("collision_mask", int(unit.get_meta("stored_mask", 7)))
+	unit.set_deferred("collision_mask", int(unit.get_meta("stored_mask", 61)))
 	unit.remove_meta("stored_layer")
 	unit.remove_meta("stored_mask")
 	unit_released.emit(unit, units.size())
@@ -213,9 +262,23 @@ func _rebuild_icons() -> void:
 	var n := units.size()
 	for i in n:
 		var icon = ICON_SCENE.instantiate()
+		# 先给头像图再入树，图标自己会在 _ready 里适配成圆形
+		if icon.has_method("set_portrait"):
+			icon.set_portrait(_portrait_for(units[i]))
 		_icons.add_child(icon)
 		icon.unit = units[i]
 		icon.position = Vector2((i - (n - 1) * 0.5) * ICON_GAP, 0.0)
+
+
+## 按兵种挑驻军头像
+func _portrait_for(unit: Node2D) -> Texture2D:
+	match unit_type_of(unit):
+		"archer":
+			return PORTRAIT_ARCHER
+		"miner":
+			return PORTRAIT_MINER
+		_:
+			return PORTRAIT_SWORD
 
 
 func is_producing() -> bool:
@@ -232,7 +295,7 @@ func can_produce(unit_type: String) -> bool:
 	if not UnitTypes.SCENES.has(unit_type):
 		return false
 	var cost: int = int(UnitTypes.COSTS.get(unit_type, 0))
-	return cost <= 0 or Economy.can_afford(cost)
+	return cost <= 0 or Economy.can_afford(team, cost)
 
 
 ## 点击生产按钮：立刻扣金币；空闲时立即开工，忙时排进队列
@@ -240,7 +303,7 @@ func start_production(unit_type: String) -> bool:
 	if not can_produce(unit_type):
 		return false
 	var cost: int = int(UnitTypes.COSTS.get(unit_type, 0))
-	if cost > 0 and not Economy.spend(cost):
+	if cost > 0 and not Economy.spend(team, cost):
 		return false
 	if _production_type == "":
 		_begin_unit(unit_type)
@@ -250,7 +313,7 @@ func start_production(unit_type: String) -> bool:
 
 
 func _refund(unit_type: String) -> void:
-	Economy.refund(int(UnitTypes.COSTS.get(unit_type, 0)))
+	Economy.refund(team, int(UnitTypes.COSTS.get(unit_type, 0)))
 
 
 ## 当前生产中的同兵种 + 排队中的数量
@@ -300,6 +363,13 @@ func _process(delta: float) -> void:
 		if _produce_left <= 0.0:
 			_finish_production()
 
+	# 有空位就把待命的单位收进塔里
+	if _pending_unit != null and is_instance_valid(_pending_unit) and not is_full():
+		var parked := _pending_unit
+		_pending_unit = null
+		if store(parked):
+			_start_next()
+
 	if _release_busy:
 		_update_release(delta)
 
@@ -313,6 +383,23 @@ func _finish_production() -> void:
 	get_tree().current_scene.add_child(unit)
 	unit.global_position = get_entrance_position()
 	unit.set_meta("unit_type", unit_type)
-	unit.walk_out(_next_walk_target())
+	if not store(unit):
+		# 塔里满了：先让他在门口待命，不要踢到外面去
+		unit.visible = false
+		unit.set_physics_process(false)
+		unit.freeze = true
+		unit.remove_from_group("units")
+		unit.remove_from_group("selectable")
+		_pending_unit = unit
 	production_finished.emit(unit, unit_type)
-	_start_next()
+	if _pending_unit == null:
+		_start_next()
+
+
+## 身体半径：给攻击方计算射程用（碰撞盒较小边的一半）
+func get_hit_radius() -> float:
+	var cs := get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if cs != null and cs.shape is RectangleShape2D:
+		var s := (cs.shape as RectangleShape2D).size
+		return minf(s.x, s.y) * 0.5
+	return 0.0
