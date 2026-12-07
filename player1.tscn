@@ -183,7 +183,9 @@ idle_animation = "stand"
 run_animation = "right_move"
 attack_animation = "shoot"
 attack_range = 288.0
-vision_range = 432.0
+attack_cooldown = 1.8
+vision_range = 288.0
+attack_while_moving = true
 behaviors = Array[ExtResource("6_behavior")]([SubResource("Resource_flee"), SubResource("Resource_attack"), SubResource("Resource_move_to")])
 projectile_scene = ExtResource("5_arrow")
 

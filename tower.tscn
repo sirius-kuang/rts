@@ -5,13 +5,16 @@
 [ext_resource type="PackedScene" path="res://health_bar.tscn" id="2_hp"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_savtu"]
-size = Vector2(118, 178)
+size = Vector2(100, 112)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_click"]
+size = Vector2(118, 250)
 
 [node name="tower" type="StaticBody2D" unique_id=1443018376]
 script = ExtResource("1_vedim")
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1761419255]
-position = Vector2(0, 8)
+position = Vector2(0, 56)
 shape = SubResource("RectangleShape2D_savtu")
 
 [node name="Sprite2D" type="Sprite2D" parent="." unique_id=501811869]
@@ -20,13 +23,23 @@ texture = ExtResource("1_k1sas")
 [node name="Area2D" type="Area2D" parent="." unique_id=718856144]
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D" unique_id=1402513357]
-position = Vector2(0, 8)
-shape = SubResource("RectangleShape2D_savtu")
+position = Vector2(0, -3)
+shape = SubResource("RectangleShape2D_click")
 
 [node name="Icons" type="Node2D" parent="."]
-position = Vector2(0, -140)
+modulate = Color(1, 1, 1, 0.8)
+position = Vector2(0, 170)
 
 [node name="HealthBar" parent="." instance=ExtResource("2_hp")]
 position = Vector2(0, -178)
 bar_width = 72.0
 bar_height = 7.0
+
+[node name="GoldBar" parent="HealthBar" instance=ExtResource("2_hp")]
+position = Vector2(0, -9)
+bar_width = 72.0
+bar_height = 5.0
+border_color = Color(0.1, 0.09, 0.08, 1)
+empty_color = Color(0.24, 0.2, 0.1, 1)
+fill_color = Color(1, 0.82, 0.24, 1)
+counter_scale = false

@@ -106,9 +106,11 @@ func _setup_queue_ui(unit_type: String, btn: Button) -> void:
 
 func open(tower: Node2D) -> void:
 	if _tower != null and is_instance_valid(_tower) and _tower != tower:
+		_tower.set("show_attack_range", false)
 		_disconnect_tower(_tower)
 
 	_tower = tower
+	tower.set("show_attack_range", true)
 	_connect_tower(_tower)
 	_user_moved = false
 	_dragging = false
@@ -129,6 +131,7 @@ func close() -> void:
 	visible = false
 	_dragging = false
 	if _tower != null and is_instance_valid(_tower):
+		_tower.set("show_attack_range", false)
 		_disconnect_tower(_tower)
 	_tower = null
 	var status := _status_panel()
@@ -189,7 +192,12 @@ func _refresh() -> void:
 
 	var n: int = _tower.units.size()
 	if _tower.has_method("is_neutral") and _tower.is_neutral():
-		_count.text = "中立塔楼  占领 %d / %d" % [_tower.capture_progress(), _tower.capture_units]
+		if _tower.has_method("is_broken") and not _tower.is_broken():
+			_count.text = "中立塔楼  血量 %d / %d" % [
+				ceili(_tower.hp), int(_tower.max_hp)]
+		else:
+			_count.text = "中立塔楼  占领 %d / %d" % [
+				_tower.capture_progress(), _tower.capture_units]
 	else:
 		_count.text = "驻军 %d / %d" % [n, _tower.capacity]
 

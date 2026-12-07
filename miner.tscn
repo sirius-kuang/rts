@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://player_1.gd" id="1_unit"]
 [ext_resource type="Script" path="res://miner_frames.gd" id="2_frames"]
@@ -15,10 +15,15 @@ hp_below = 0.5
 enemies_at_least = 1
 flee_distance = 280.0
 
+[sub_resource type="Resource" id="Resource_mine"]
+script = ExtResource("3_behavior")
+action = 4
+enemies_at_least = 0
+
 [node name="Miner" type="RigidBody2D"]
 collision_layer = 4
 collision_mask = 7
-mass = 0.8
+mass = 1.0
 gravity_scale = 0.0
 lock_rotation = true
 script = ExtResource("1_unit")
@@ -29,12 +34,12 @@ mine_animation = "mine"
 max_hp = 50.0
 attack_damage = 0.0
 attack_range = 0.0
-vision_range = 432.0
+vision_range = 288.0
 can_mine = true
 mine_duration = 3.0
 mine_gold_min = 5
 mine_gold_max = 25
-behaviors = Array[ExtResource("3_behavior")]([SubResource("Resource_flee")])
+behaviors = Array[ExtResource("3_behavior")]([SubResource("Resource_flee"), SubResource("Resource_mine")])
 ring_radius = 30.0
 
 [node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="."]

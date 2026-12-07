@@ -10,6 +10,8 @@ extends Node2D
 var _target: Node2D = null
 var _team := 0
 var _damage := 0.0
+## 射出这支箭的单位，用于塔楼受击时反击
+var _shooter: Node2D = null
 var _start := Vector2.ZERO
 var _end := Vector2.ZERO
 var _duration := 0.3
@@ -19,10 +21,12 @@ var _arc_height := 80.0
 @onready var _sprite: Sprite2D = $Sprite2D
 
 
-func launch(shooter_team: int, target: Node2D, damage: float) -> void:
+func launch(shooter_team: int, target: Node2D, damage: float,
+		shooter: Node2D = null) -> void:
 	_team = shooter_team
 	_target = target
 	_damage = damage
+	_shooter = shooter
 	_start = global_position
 	_time = 0.0
 
@@ -90,7 +94,11 @@ func _impact() -> void:
 			if not (node is Node2D):
 				continue
 			var t = node.get("team")
-			if t == null or int(t) == _team or int(t) < 0:
+			if t == null or int(t) == _team:
+				continue
+			# 中立建筑默认不吃箭，只有还没拆掉的中立塔楼可以
+			if int(t) < 0 and not (node.has_method("can_be_attacked_by")
+					and bool(node.call("can_be_attacked_by", _team))):
 				continue
 			var reach := hit_radius
 			if node.has_method("get_hit_radius"):
@@ -101,7 +109,9 @@ func _impact() -> void:
 				best_reach = dist
 
 	if best != null and best.has_method("take_damage"):
-		best.take_damage(_damage)
+		# 射手可能在箭飞行途中死亡；freed 对象不能传给 typed 参数
+		var shooter: Node = _shooter if is_instance_valid(_shooter) else null
+		best.take_damage(_damage, shooter)
 	queue_free()
 
 

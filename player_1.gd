@@ -18,14 +18,47 @@ const STUCK_TIME := 0.6
 const CROWD_STOP_DIST := 80.0
 ## 包围走位：离目标包围位小于这个距离就算到位
 const SURROUND_SLOT_DIST := 40.0
-## 进入攻击距离后最多再绕这么久，随后就地进攻
-const SURROUND_WAIT_LIMIT := 1.5
 ## 贴近到攻击目标这个距离内就不再朝它推，避免把敌人一路顶走
 const NO_PUSH_DIST := 88.0
+## 受到攻击后记住“正在挨打”的时间
+const DAMAGE_MEMORY_TIME := 5.0
+## 敌方矿工看到能打人的敌方部队靠到这么近就会逃跑；敌方矿工靠近则不会
+const MINE_THREAT_RADIUS := 240.0
+## 矿工被吓跑时一口气逃多远
+const MINE_FLEE_DISTANCE := 280.0
 ## 矿工离金矿中心多近可以开始挖
 const MINE_DIST := 160.0
 ## 最终贴近矿堆的工作距离
 const MINE_WORK_DIST := 66.0
+## 赶路时这么久没有明显净位移就放弃当前矿
+const MINE_PROGRESS_WINDOW := 3.0
+const MINE_PROGRESS_MIN := 40.0
+## 卡住过的矿暂时不再尝试的时间
+const MINE_IGNORE_TIME := 10.0
+## 近战打建筑时，贴到碰撞盒边缘这个距离内才开始挥刀
+const BUILDING_MELEE_CONTACT := 30.0
+## 离建筑多近时放弃寻路直接朝建筑走，让物理碰撞把兵停在墙边
+const BUILDING_APPROACH_RANGE := 260.0
+## 围攻建筑时，默认按这个半径在建筑周围分站位
+const BUILDING_SLOT_MIN_RADIUS := 40.0
+## 包围位比攻击距离略近一点，保证到位后够得着
+const BUILDING_SLOT_RANGE_MARGIN := 10.0
+## 离塔身表面这么近时，不再绕向包围位，直接朝塔身压上去
+const BUILDING_PRESS_DIST := 120.0
+## 边移动边攻击时的移速比例
+const MOVING_ATTACK_SPEED_FACTOR := 1.0 / 3.0
+## 正在拆建筑时，附近这个距离内出现敌人就先回头迎战
+const DISTURB_RADIUS := 240.0
+## 走向包围位这么久仍未靠近，就放弃绕圈直接压上去
+const SURROUND_STALL_LIMIT := 3.0
+## 一次位移至少缩短这么多距离，才算在接近包围位
+const SURROUND_PROGRESS_EPS := 8.0
+## 矿工围绕金矿的默认站位数量
+const MINE_SLOT_COUNT := 12
+## 矿工走到离自己圈位这么近就算到位
+const MINE_WORK_ARRIVE_DIST := 24.0
+## 从可挖范围走向自己圈位的最长时间，超时就地开挖
+const MINE_APPROACH_TIME := 1.2
 ## 残血敌人低于这个比例时优先冲锋收割，而不是继续逃跑
 const FINISH_HP_RATIO := 0.35
 ## 收割目标的最大搜索距离
@@ -44,6 +77,18 @@ const CHASE_PROGRESS_EPS := 20.0
 const CHASE_IGNORE_TIME := 3.0
 ## 同一帧最多真正计算几条路径；多选右键时把 A* 分摊到后续几帧，避免卡顿
 const MAX_PATHS_PER_FRAME := 2
+## 前方这么近有停下或正在干活的友军时，不再硬挤，改为重新寻路绕行
+const FRIEND_IN_WAY_DIST := 64.0
+## 友军位于前进方向这个点积范围内才算挡路
+const FRIEND_IN_WAY_DOT := 0.45
+## 被友军挡住后的重新寻路间隔
+const FRIEND_REPATH_INTERVAL := 0.3
+## 友军一直不让路超过这么久，就不再死等，直接挤过去
+const FRIEND_BLOCK_GIVEUP := 1.2
+## 贴身推挤：离得这么近就带动前面的友军一起走，保证谁都能被推动
+const PUSH_CONTACT_DIST := 46.0
+## 被推友军获得的前进速度 = 推人者速度 × 这个比例
+const PUSH_ASSIST_SPEED_RATIO := 0.7
 ## 涉水移动速度比例
 const WATER_SPEED_FACTOR := 0.55
 ## 入水时贴图下沉 1/4 格，并在水线以下裁掉身体下 1/4
@@ -66,8 +111,10 @@ static var _ripple_texture: AtlasTexture
 @export var attack_damage := 20.0
 @export var attack_range := 78.0
 @export var attack_cooldown := 0.9
-## 视野范围：发现敌人后会追击；约等于弓箭手攻击距离的 1.5 倍
+## 视野范围：发现敌人后会追击
 @export var vision_range := 432.0
+## 远程单位可以边移动边攻击；边打边走时移速降为 1/3
+@export var attack_while_moving := false
 ## AI 优先级行为：数组靠前的先判断，条件满足即执行
 @export var behaviors: Array[UnitBehavior] = []
 ## 矿工能力：右键金矿后前往挖掘；不会自己寻找金矿
@@ -105,7 +152,11 @@ var _attack_target: Node2D = null
 var _surrounding := false
 var _surround_angle := 0.0
 var _surround_radius := 0.0
-var _surround_wait := 0.0
+## 包围圈的圆心：建筑用碰撞盒中心，普通目标用目标位置
+var _surround_anchor := Vector2.ZERO
+## 走向包围位却长时间没有靠近时，放弃绕圈直接压上去
+var _surround_best_dist := INF
+var _surround_stall := 0.0
 var _attack_timer := 0.0
 var _attack_anim_left := 0.0
 var _chase_timer := 0.0
@@ -130,12 +181,24 @@ var _stuck_time := 0.0
 var _walk_speed := SPEED
 var _straight_move := false
 var _auto_attack_timer := 0.0
+## 边走边打时锁定的敌人；有目标时移速降为 1/3
+var _move_fire_target: Node2D = null
+## 被友军挡住后，距离下一次重新寻路的倒计时
+var _friend_repath_timer := 0.0
+## 上一次避让后的行进方向，用于平滑转向、避免左右摇摆
+var _steer_dir := Vector2.ZERO
+## 最近一次受到攻击后的剩余记忆时间
+var _recent_damage_timer := 0.0
+## 被友军挡住已经持续了多久
+var _friend_block_time := 0.0
 ## 被友军堵住动不了超过这个时间就停下，不再硬挤
 var _blocked_time := 0.0
 ## 交战中收到新的移动指令后，本次寻路不再自动接敌，保证能撤出来
 var _suppress_auto_engage := false
 ## 玩家手动下过命令：命令执行完之前不跑默认 AI（尤其是残血逃跑）
 var _manual_control := false
+## 玩家手动放置到某个位置后，不再自动跑去挖矿
+var _hold_position := false
 ## 接近楼梯时临时忽略单位间碰撞并关闭避让，避免在窄楼梯口互相顶死
 var _stair_mode := false
 var _exposed_high := false
@@ -147,8 +210,16 @@ var _ai_destination := Vector2.ZERO
 var _has_ai_destination := false
 var _ai_timer := 0.0
 var _mine_target: Node2D = null
+## 围绕金矿分到的站位；多个矿工会自动错开，不会挤在同一点
+var _mine_work_point := Vector2.ZERO
 var _mine_timer := 0.0
 var _mine_approach_time := 0.0
+## 正在赶去的矿太久没有净位移就换一座，避免卡在拐角/人群里原地抖
+var _mine_progress_timer := 0.0
+var _mine_last_pos := Vector2.ZERO
+## 卡住过的矿在这段时间内不再尝试
+var _ignored_mine: Node2D = null
+var _mine_ignore_timer := 0.0
 var _sprite_base_position := Vector2.ZERO
 var _sink_material: ShaderMaterial
 var _in_water := false
@@ -161,6 +232,8 @@ var _walk_fx_timer := 0.0
 func _ready() -> void:
 	hp = max_hp
 	_update_health_bar()
+	if _health_bar != null and _health_bar.has_method("set_team_color"):
+		_health_bar.set_team_color(team)
 	gravity_scale = 0.0
 	lock_rotation = true
 	linear_damp = 0.0
@@ -188,8 +261,10 @@ func _ready() -> void:
 
 func _clear_mining() -> void:
 	_mine_target = null
+	_mine_work_point = Vector2.ZERO
 	_mine_timer = 0.0
 	_mine_approach_time = 0.0
+	_mine_progress_timer = 0.0
 
 
 func move_to(world_pos: Vector2) -> void:
@@ -203,6 +278,7 @@ func move_to(world_pos: Vector2) -> void:
 	_state = "move"
 	_enter_tower = null
 	_attack_target = null
+	_move_fire_target = null
 	_surrounding = false
 	_target = world_pos
 	_walk_speed = SPEED
@@ -211,6 +287,7 @@ func move_to(world_pos: Vector2) -> void:
 	_stuck_time = 0.0
 	_auto_attack_timer = 0.0
 	_blocked_time = 0.0
+	_friend_block_time = 0.0
 	_repath(world_pos)
 
 
@@ -223,6 +300,11 @@ func set_ai_destination(world_pos: Vector2) -> void:
 ## 玩家手动下令后调用：命令完成（到达/目标死亡）前不执行默认逃跑等行为
 func set_manual_control() -> void:
 	_manual_control = true
+
+
+## 玩家手动把单位放到某处：之后不要再自动寻路去挖矿
+func hold_position() -> void:
+	_hold_position = true
 
 
 ## 从塔里慢慢直线走出，出塔和训练出塔都用这个
@@ -248,10 +330,9 @@ func walk_out(world_pos: Vector2) -> void:
 func enter_tower(tower: Node2D) -> void:
 	if tower == null or not is_instance_valid(tower):
 		return
-	# 中立塔已经被别的阵营占着，进不去
-	if tower.has_method("is_neutral") and tower.call("is_neutral") \
-			and tower.has_method("can_be_captured_by") \
-			and not tower.call("can_be_captured_by", team):
+	# 中立塔没被打空、或被别的阵营占着，进不去
+	if tower.has_method("can_be_entered_by") \
+			and not bool(tower.call("can_be_entered_by", team)):
 		return
 	_clear_mining()
 	_suppress_auto_engage = false
@@ -271,13 +352,29 @@ func enter_tower(tower: Node2D) -> void:
 	_repath(_target)
 
 
+## 塔楼放出来追击的剑士：战斗结束后回报塔楼
+func _return_to_tower_if_ordered() -> bool:
+	if not has_meta("return_tower"):
+		return false
+	var tower = get_meta("return_tower")
+	remove_meta("return_tower")
+	if tower is Node2D and is_instance_valid(tower):
+		enter_tower(tower)
+		return true
+	return false
+
+
 func attack(target: Node2D, manual := false) -> bool:
 	if not can_attack() or target == null or not is_instance_valid(target):
 		return false
 	var target_team = target.get("team")
-	# 中立建筑（team = -1）不能攻击
-	if target_team != null and (int(target_team) == team or int(target_team) < 0):
-		return false
+	if target_team != null:
+		if int(target_team) == team:
+			return false
+		# 中立建筑默认不能攻击；还没拆掉的中立塔楼可以打
+		if int(target_team) < 0 and not (target.has_method("can_be_attacked_by")
+				and bool(target.call("can_be_attacked_by", team))):
+			return false
 	# 刚放弃追击的目标有冷却，避免 AI 下一轮决策又把它捡回来一路追
 	if not manual and _is_ignored(target):
 		return false
@@ -294,7 +391,7 @@ func attack(target: Node2D, manual := false) -> bool:
 	_clear_mining()
 	_state = "attack"
 	_attack_target = target
-	_surrounding = false
+	_move_fire_target = null
 	_enter_tower = null
 	_walk_speed = SPEED
 	_straight_move = false
@@ -305,8 +402,31 @@ func attack(target: Node2D, manual := false) -> bool:
 	_chase_origin = global_position
 	_chase_best_dist = INF
 	_chase_stall = 0.0
+	_friend_block_time = 0.0
 	_manual_attack = manual
-	_target = target.global_position
+	_surround_best_dist = INF
+	_surround_stall = 0.0
+	if target.has_method("get_surface_distance") and projectile_scene == null:
+		# 近战拆塔：每个单位按自己的角度分一个包围位，从不同方向压上去，
+		# 否则所有人会沿同一条直线挤在一起
+		_surrounding = true
+		_surround_anchor = target.global_position
+		if target.has_method("get_approach_anchor"):
+			_surround_anchor = target.call("get_approach_anchor")
+		# 连续角度：在已有包围角之间挑最大空档，不限定固定方向
+		_surround_angle = _pick_surround_angle(_surround_anchor)
+		var reach := 0.0
+		if target.has_method("get_hit_radius"):
+			reach = float(target.call("get_hit_radius"))
+		_surround_radius = maxf(
+			attack_range - BUILDING_SLOT_RANGE_MARGIN + reach, BUILDING_SLOT_MIN_RADIUS)
+		if target.has_method("get_approach_radius"):
+			_surround_radius = maxf(_surround_radius, float(target.call("get_approach_radius")))
+		_target = _approach_point(target.global_position)
+	else:
+		_surrounding = false
+		_surround_anchor = target.global_position
+		_target = target.global_position
 	_last_pos = global_position
 	_stuck_time = 0.0
 	_repath(_target)
@@ -320,7 +440,6 @@ func attack_surround(target: Node2D, angle: float, radius: float, manual := fals
 	_surrounding = true
 	_surround_angle = angle
 	_surround_radius = radius
-	_surround_wait = 0.0
 	_target = _approach_point(target.global_position)
 	_repath(_target)
 	return true
@@ -329,9 +448,12 @@ func attack_surround(target: Node2D, angle: float, radius: float, manual := fals
 func _approach_point(target_pos: Vector2) -> Vector2:
 	if not _surrounding:
 		return target_pos
-	var slot := target_pos + Vector2.from_angle(_surround_angle) * _surround_radius
-	# 敌人贴着石头时，包围位可能落在石头格里。沿包围圈左右找最近的可站角度，
-	# 直接跳到别的可走格会离敌人太远，包围逻辑会来回摆动
+	var center := target_pos
+	if _surround_anchor != Vector2.ZERO:
+		center = _surround_anchor
+	var slot := center + Vector2.from_angle(_surround_angle) * _surround_radius
+	# 包围位可能落在石头/塔的阻挡格里。沿包围圈左右找最近的可站角度，
+	# 直接跳到别的可走格会离目标太远，包围逻辑会来回摆动
 	var pf := _get_pathfinder()
 	if pf == null or not pf.has_method("is_walkable_point"):
 		return slot
@@ -340,10 +462,46 @@ func _approach_point(target_pos: Vector2) -> Vector2:
 	for step in range(1, 13):
 		var offset := PI / 12.0 * float(step)
 		for angle in [_surround_angle + offset, _surround_angle - offset]:
-			var p := target_pos + Vector2.from_angle(angle) * _surround_radius
+			var p := center + Vector2.from_angle(angle) * _surround_radius
 			if pf.is_walkable_point(p):
 				return p
 	return target_pos
+
+
+## 攻城包围角：只在朝向自己的一侧半圈里找最大的空档，形成扇形包围，
+## 不搞固定方向；避免为了站位绕到塔对面
+func _pick_surround_angle(anchor: Vector2) -> float:
+	var to_self := global_position - anchor
+	var base := to_self.angle() if to_self.length() > 1.0 else 0.0
+	var half := PI * 0.5
+	var diffs: Array[float] = []
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		var other_team = other.get("team")
+		if other_team == null or int(other_team) != team:
+			continue
+		if other.get("_attack_target") != _attack_target:
+			continue
+		if not bool(other.get("_surrounding")):
+			continue
+		var d := angle_difference(base, float(other.get("_surround_angle")))
+		if absf(d) <= half:
+			diffs.append(d)
+	if diffs.is_empty():
+		return base
+	diffs.sort()
+	diffs.append(half)
+	var best_gap := -1.0
+	var best_offset := 0.0
+	var prev := -half
+	for d in diffs:
+		var gap := d - prev
+		if gap > best_gap:
+			best_gap = gap
+			best_offset = (prev + d) * 0.5
+		prev = d
+	return fposmod(base + best_offset, TAU)
 
 
 func can_attack() -> bool:
@@ -354,9 +512,11 @@ func stop_orders() -> void:
 	_clear_mining()
 	_repath_pending = false
 	_suppress_auto_engage = false
+	_manual_control = false
 	_state = "idle"
 	_enter_tower = null
 	_attack_target = null
+	_move_fire_target = null
 	_surrounding = false
 	_has_ai_destination = false
 	_path = PackedVector2Array()
@@ -368,8 +528,9 @@ func stop_orders() -> void:
 	_blocked_time = 0.0
 
 
-func take_damage(amount: float) -> void:
+func take_damage(amount: float, _attacker: Node = null) -> void:
 	hp -= amount
+	_recent_damage_timer = DAMAGE_MEMORY_TIME
 	_update_health_bar()
 	if hp <= 0.0:
 		_die()
@@ -390,6 +551,12 @@ func _physics_process(delta: float) -> void:
 		_ignored_timer -= delta
 		if _ignored_timer <= 0.0:
 			_ignored_target = null
+	if _mine_ignore_timer > 0.0:
+		_mine_ignore_timer -= delta
+		if _mine_ignore_timer <= 0.0:
+			_ignored_mine = null
+	if _recent_damage_timer > 0.0:
+		_recent_damage_timer -= delta
 	_process_pending_path()
 	_update_stair_mode()
 	_update_depth()
@@ -420,6 +587,9 @@ func _damp_velocity_into_target() -> void:
 	var target := _attack_target
 	if target == null or not is_instance_valid(target):
 		return
+	# 建筑靠物理碰撞挡住兵，不需要这层“别把目标顶走”的减速
+	if target.has_method("get_surface_distance"):
+		return
 	var to_target := target.global_position - global_position
 	var dist := to_target.length()
 	if dist <= 0.01 or dist >= NO_PUSH_DIST:
@@ -431,6 +601,8 @@ func _damp_velocity_into_target() -> void:
 
 
 func _update_idle(delta: float) -> void:
+	if _return_to_tower_if_ordered():
+		return
 	# 没有命令时缓慢刹车；被其他单位撞到会保留一部分动量继续滑动
 	linear_velocity = linear_velocity.move_toward(Vector2.ZERO, IDLE_BRAKE * delta)
 	if linear_velocity.length() > 8.0:
@@ -448,10 +620,16 @@ func _update_idle(delta: float) -> void:
 func _run_priority_ai() -> void:
 	if behaviors.is_empty() or _manual_control:
 		return
+	# 敌方矿工只会被“能打人的部队”吓跑：玩家矿工靠近不跑，继续冒险挖金
+	if can_mine and team == 1 and _flee_from_nearest_threat(MINE_THREAT_RADIUS):
+		return
 	var enemy_count := _count_enemies_in_vision()
 	var hp_ratio: float = hp / max_hp if max_hp > 0.0 else 1.0
 	for row in behaviors:
 		if row == null or not row.enabled:
+			continue
+		# 玩家单位永不自动逃跑：只有玩家手动往回拉才是撤退
+		if team == 0 and row.action == UnitBehavior.Action.FLEE:
 			continue
 		if enemy_count < row.enemies_at_least:
 			continue
@@ -478,6 +656,9 @@ func _execute_behavior(row: UnitBehavior) -> bool:
 				return false
 			return attack(attack_enemy)
 		UnitBehavior.Action.FLEE:
+			# 敌方矿工没真的挨打就继续冒险挖金，玩家部队只是路过不会吓跑它
+			if can_mine and _recent_damage_timer <= 0.0:
+				return false
 			# 只有残血敌人贴脸时才回头收割；远处的残血目标不管，免得被引诱进包围圈
 			var finish := _find_finishable_enemy(
 				minf(FINISH_RANGE, maxf(attack_range * 1.2, 120.0)))
@@ -491,6 +672,9 @@ func _execute_behavior(row: UnitBehavior) -> bool:
 			if can_attack() and (_hp_ratio_of(flee_enemy) <= FINISH_HP_RATIO + 0.15
 					or global_position.distance_to(flee_enemy.global_position) <= attack_range * 0.8):
 				return attack(flee_enemy)
+			# 敌方 AI：评估附近兵力，有胜算就继续打；略微劣势时部分单位会留下换命
+			if _should_stand_and_fight():
+				return false
 			var away := global_position - flee_enemy.global_position
 			if away.length() < 0.01:
 				away = Vector2.DOWN
@@ -514,15 +698,13 @@ func _execute_behavior(row: UnitBehavior) -> bool:
 			_move_ignoring_enemies(move_dest)
 			return true
 		UnitBehavior.Action.MINE:
-			if not can_mine:
+			# 玩家矿工不自动找矿，只有右键指定才去挖；敌方矿工照常自动采矿
+			if not can_mine or _hold_position or team == 0:
 				return false
 			var found := _find_mine_with_stand()
 			if found.is_empty():
 				return false
-			var mine_node: Node2D = found["mine"]
-			var mine_stand: Vector2 = found["stand"]
-			_start_mining(mine_node, mine_stand)
-			return true
+			return mine_at(found["mine"])
 		UnitBehavior.Action.HOLD:
 			stop_orders()
 			return true
@@ -535,9 +717,14 @@ func _move_ignoring_enemies(dest: Vector2) -> void:
 	_suppress_auto_engage = true
 
 
-## 外部（右键金矿）命令：矿工自己去挖这座矿
-func mine_at(mine: Node2D) -> bool:
+## 外部（右键金矿 / AI）命令：矿工自己去挖这座矿
+func mine_at(mine: Node2D, manual := false) -> bool:
 	if not can_mine or mine == null or not is_instance_valid(mine):
+		return false
+	if manual:
+		_hold_position = false
+	# 刚在这个矿卡过：先换别的，10 秒后再允许尝试
+	if _mine_is_ignored(mine):
 		return false
 	var stand := _mine_stand_point(mine)
 	if not _mine_stand_valid(mine, stand):
@@ -549,20 +736,55 @@ func mine_at(mine: Node2D) -> bool:
 	return true
 
 
+## 这座矿刚卡过，暂时不再尝试
+func _mine_is_ignored(mine: Node2D) -> bool:
+	return _mine_ignore_timer > 0.0 and _ignored_mine == mine
+
+
+func _ignore_mine(mine: Node2D) -> void:
+	_ignored_mine = mine
+	_mine_ignore_timer = MINE_IGNORE_TIME
+
+
 func _mine_stand_point(mine: Node2D) -> Vector2:
-	# 金矿位置固定，可站立点只算一次；优先站到矿群外侧，面朝矿
-	if mine.has_meta("stand_point"):
-		return mine.get_meta("stand_point")
-	var stand := mine.global_position
+	# 围绕矿堆找一圈空位：已经在挖的矿工各占一角，新来的尽量站到没人的角度
+	var outward: Vector2 = mine.get_meta("outward", Vector2.DOWN)
+	var base_angle := outward.angle()
+	var taken: Array[Vector2] = []
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D):
+			continue
+		if other.get("_mine_target") != mine:
+			continue
+		if not other.has_method("is_mining") or not bool(other.call("is_mining")):
+			continue
+		var point = other.get("_mine_work_point")
+		if point is Vector2 and (point as Vector2) != Vector2.ZERO:
+			taken.append(point)
 	var pf := _get_pathfinder()
+	var best := Vector2.ZERO
+	var best_score := -INF
+	for i in MINE_SLOT_COUNT:
+		var angle := base_angle + TAU * float(i) / float(MINE_SLOT_COUNT)
+		var candidate := mine.global_position + Vector2.from_angle(angle) * MINE_WORK_DIST
+		if not _mine_stand_valid(mine, candidate):
+			continue
+		if pf != null and pf.has_method("is_walkable_point") \
+				and not bool(pf.call("is_walkable_point", candidate)):
+			continue
+		var score := INF
+		for used in taken:
+			score = minf(score, candidate.distance_to(used))
+		if score > best_score:
+			best_score = score
+			best = candidate
+	if best != Vector2.ZERO:
+		return best
+	# 一圈都站不了（矿贴着墙/水）：退回外侧默认点
+	var preferred := mine.global_position + outward * MINE_WORK_DIST
 	if pf != null and pf.has_method("resolve_open_goal"):
-		var outward: Vector2 = mine.get_meta("outward", Vector2.DOWN)
-		var preferred := mine.global_position + outward * 64.0
-		stand = pf.resolve_open_goal(preferred, 2)
-		if stand.distance_to(preferred) > 80.0:
-			stand = pf.resolve_open_goal(mine.global_position, 2)
-	mine.set_meta("stand_point", stand)
-	return stand
+		return pf.resolve_open_goal(preferred, 2)
+	return preferred
 
 
 ## 有可站立格且够得着才算能挖；被矿群完全包围的内部矿会返回 false
@@ -575,13 +797,15 @@ func _sort_mine_candidates(a: Dictionary, b: Dictionary) -> bool:
 	return float(a["dist"]) < float(b["dist"])
 
 
-## 找最近、旁边有可站立格、且确实走得到的金矿
+## 找最近、没人占、旁边有可站立格、且确实走得到的金矿
 func _find_mine_with_stand() -> Dictionary:
 	var candidates: Array[Dictionary] = []
 	for node in get_tree().get_nodes_in_group("gold_mines"):
 		if not (node is Node2D):
 			continue
 		var mine := node as Node2D
+		if _mine_is_ignored(mine):
+			continue
 		var stand := _mine_stand_point(mine)
 		if not _mine_stand_valid(mine, stand):
 			continue
@@ -604,6 +828,7 @@ func _find_mine_with_stand() -> Dictionary:
 func _start_mining(mine: Node2D, stand: Vector2) -> void:
 	_state = "mine"
 	_mine_target = mine
+	_mine_work_point = stand
 	_mine_timer = 0.0
 	_mine_approach_time = 0.0
 	_attack_target = null
@@ -615,6 +840,8 @@ func _start_mining(mine: Node2D, stand: Vector2) -> void:
 	_last_pos = global_position
 	_stuck_time = 0.0
 	_blocked_time = 0.0
+	_mine_progress_timer = 0.0
+	_mine_last_pos = global_position
 	_repath(stand)
 
 
@@ -667,6 +894,69 @@ func _can_fight_back(unit: Node) -> bool:
 		return bool(unit.call("can_attack"))
 	var dmg = unit.get("attack_damage")
 	return dmg != null and float(dmg) > 0.0
+
+
+## 附近有能打人的敌方部队就逃；矿工之类没有威胁的单位不算
+func _flee_from_nearest_threat(max_dist: float) -> bool:
+	var threat := _find_nearest_attacker(max_dist)
+	if threat == null:
+		return false
+	var away := global_position - threat.global_position
+	if away.length() < 0.01:
+		away = Vector2.DOWN
+	var flee_dest := global_position + away.normalized() * MINE_FLEE_DISTANCE
+	var pf := _get_pathfinder()
+	if pf != null and pf.has_method("resolve_open_goal"):
+		flee_dest = pf.resolve_open_goal(flee_dest, 3)
+	_move_ignoring_enemies(flee_dest)
+	return true
+
+
+## 敌方残血时是否留下继续打：附近友军总战力不低于敌军就继续；
+## 略微劣势时，一部分单位会牺牲自己继续换命，打不过才逃
+func _should_stand_and_fight() -> bool:
+	var ally_power := 0.5 + _hp_ratio_of(self)
+	var enemy_power := 0.0
+	var radius := 360.0
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		if not _can_fight_back(other):
+			continue
+		var other_team = other.get("team")
+		if other_team == null:
+			continue
+		if global_position.distance_to((other as Node2D).global_position) > radius:
+			continue
+		var power := 0.5 + _hp_ratio_of(other)
+		if int(other_team) == team:
+			ally_power += power
+		else:
+			enemy_power += power
+	if ally_power >= enemy_power:
+		return true
+	if enemy_power <= ally_power * 1.6:
+		return (get_instance_id() % 3) == 0
+	return false
+
+
+## 拆建筑时来“打扰”的最近敌方单位
+func _find_disturber(max_dist: float) -> Node2D:
+	var best: Node2D = null
+	var best_dist := max_dist
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D):
+			continue
+		if not is_instance_valid(other) or not other.is_inside_tree():
+			continue
+		var other_team = other.get("team")
+		if other_team == null or int(other_team) == team:
+			continue
+		var dist := global_position.distance_to((other as Node2D).global_position)
+		if dist < best_dist:
+			best = other as Node2D
+			best_dist = dist
+	return best
 
 
 func _hp_ratio_of(unit: Node) -> float:
@@ -765,20 +1055,26 @@ func _ensure_default_behaviors() -> void:
 
 
 func _update_move(delta: float) -> void:
-	# 视野内发现敌人就停下应战，除非这次移动来自 AI 的逃跑/前往指定地点
-	if can_attack() and not _suppress_auto_engage:
+	# 视野内发现敌人就停下应战；能边走边打的远程单位不停，继续走并还击
+	if can_attack() and (attack_while_moving or not _suppress_auto_engage):
 		_auto_attack_timer -= delta
 		if _auto_attack_timer <= 0.0:
 			_auto_attack_timer = 0.15
-			var enemy := _find_attack_target(vision_range)
-			if enemy != null:
-				attack(enemy)
-				return
+			if attack_while_moving:
+				_move_fire_target = _find_attack_target(attack_range)
+			else:
+				var enemy := _find_attack_target(vision_range)
+				if enemy != null:
+					attack(enemy)
+					return
+	if attack_while_moving:
+		_update_moving_attack(delta)
 
 	if _follow_path(delta):
 		_state = "idle"
 		_straight_move = false
 		_suppress_auto_engage = false
+		_move_fire_target = null
 		_play_idle()
 		return
 	_track_stuck(delta)
@@ -790,6 +1086,35 @@ func _update_move(delta: float) -> void:
 			stop_orders()
 	else:
 		_blocked_time = 0.0
+
+
+## 远程单位边走边打：目标在射程内就按冷却射击，移动不中断
+func _update_moving_attack(delta: float) -> void:
+	if not can_attack():
+		_move_fire_target = null
+		return
+	if _move_fire_target != null:
+		if not is_instance_valid(_move_fire_target) or not _move_fire_target.is_inside_tree():
+			_move_fire_target = null
+		else:
+			var fire_team = _move_fire_target.get("team")
+			if fire_team != null and int(fire_team) == team:
+				_move_fire_target = null
+			elif global_position.distance_to(_move_fire_target.global_position) > attack_range:
+				_move_fire_target = null
+	if _move_fire_target == null:
+		return
+	_attack_timer -= delta
+	if _attack_timer > 0.0:
+		return
+	_attack_timer = attack_cooldown
+	_attack_anim_left = ATTACK_ANIM_TIME
+	_face((_move_fire_target.global_position - global_position).x)
+	_play_attack()
+	if projectile_scene != null:
+		_shoot_projectile(_move_fire_target)
+	elif _move_fire_target.has_method("take_damage"):
+		_move_fire_target.take_damage(attack_damage, self)
 
 
 func _update_enter(delta: float) -> void:
@@ -817,19 +1142,26 @@ func _update_enter(delta: float) -> void:
 func _update_attack(delta: float) -> void:
 	var target := _attack_target
 	if target == null or not is_instance_valid(target) or not target.is_inside_tree():
+		if _return_to_tower_if_ordered():
+			return
 		_state = "idle"
 		_attack_target = null
 		_surrounding = false
-		_surround_wait = 0.0
 		return
-	# 目标被拆掉变成中立、或变成了友军，就不再打
+	# 目标被拆掉变成中立废墟、或变成了友军，就不再打
 	var target_team = target.get("team")
-	if target_team != null and (int(target_team) == team or int(target_team) < 0):
-		_state = "idle"
-		_attack_target = null
-		_surrounding = false
-		_surround_wait = 0.0
-		return
+	if target_team != null:
+		var target_team_id := int(target_team)
+		var still_hostile := target_team_id != team
+		if target_team_id < 0 and target.has_method("can_be_attacked_by"):
+			still_hostile = bool(target.call("can_be_attacked_by", team))
+		if not still_hostile:
+			if _return_to_tower_if_ordered():
+				return
+			_state = "idle"
+			_attack_target = null
+			_surrounding = false
+			return
 
 	# 交战中继续按优先级检查：残血逃跑、更高优先级的待命/前往可以中断战斗
 	_ai_timer -= delta
@@ -844,6 +1176,12 @@ func _update_attack(delta: float) -> void:
 			var finish := _find_finishable_enemy(maxf(FINISH_SWITCH_DIST, attack_range))
 			if finish != null and finish != _attack_target and attack(finish):
 				return
+		# 正在拆建筑时被敌人打扰：附近出现敌兵就先回头迎战
+		if _attack_target.has_method("get_surface_distance"):
+			var disturber := _find_disturber(DISTURB_RADIUS)
+			if disturber != null and attack(disturber):
+				_manual_control = false
+				return
 
 	if _attack_anim_left > 0.0:
 		_attack_anim_left -= delta
@@ -852,35 +1190,77 @@ func _update_attack(delta: float) -> void:
 
 	var target_pos := target.global_position
 	var to_target := target_pos - global_position
-	# 建筑按碰撞半径折算距离，近战贴到塔身边就能打，而不是追到塔中心
+	# 建筑按下半身碰撞盒算距离，近战非得贴到塔边才打得到
 	var target_reach := 0.0
 	if target.has_method("get_hit_radius"):
 		target_reach = float(target.call("get_hit_radius"))
 	var dist := maxf(0.0, to_target.length() - target_reach)
+	var engage_range := attack_range
+	var is_building := target.has_method("get_surface_distance")
+	if is_building:
+		dist = float(target.call("get_surface_distance", _move_center_point()))
+		if projectile_scene == null:
+			engage_range = BUILDING_MELEE_CONTACT
 
 	var chase_goal := target_pos
-	var chasing := dist > attack_range
+	var chasing := dist > engage_range
 	if _surrounding:
 		var slot := _approach_point(target_pos)
-		if global_position.distance_to(slot) > SURROUND_SLOT_DIST:
-			# 没到包围位：在射程内也先绕一下，但最多绕 SURROUND_WAIT_LIMIT 秒
-			if dist <= attack_range:
-				_surround_wait += delta
+		var slot_dist := global_position.distance_to(slot)
+		if dist <= engage_range:
+			# 已经进入攻击范围：不再绕包围位，立刻攻击
+			_surround_best_dist = INF
+			_surround_stall = 0.0
+		elif slot_dist > SURROUND_SLOT_DIST:
+			# 走向包围位却一直不靠近：踩不到就放弃绕圈，直接压上去
+			if slot_dist < _surround_best_dist - SURROUND_PROGRESS_EPS:
+				_surround_best_dist = slot_dist
+				_surround_stall = 0.0
 			else:
-				_surround_wait = 0.0
-			if _surround_wait < SURROUND_WAIT_LIMIT:
+				_surround_stall += delta
+				if _surround_stall >= SURROUND_STALL_LIMIT:
+					_surrounding = false
+			if _surrounding:
 				chase_goal = slot
 				chasing = true
 		else:
-			_surround_wait = 0.0
-	else:
-		_surround_wait = 0.0
+			_surround_best_dist = INF
+			_surround_stall = 0.0
 
 	if chasing:
-		# 自动追击追不上就放弃：残血敌人逃跑时不会一路追进敌人堆里
-		if not _manual_attack and _should_abandon_chase(dist, delta):
+		# 自动追击追不上就放弃：残血敌人逃跑时不会一路追进敌人堆里。
+		# 建筑不会跑，拆塔时不要因为绕路暂时拉不近距离就半途放弃。
+		if not _manual_attack and not is_building and _should_abandon_chase(dist, delta):
 			_abandon_chase(target)
 			return
+		# 近战拆塔：靠近后不再反复走 A*，直接朝自己的包围位/塔身走，避免来回晃
+		if is_building and projectile_scene == null \
+				and dist <= BUILDING_APPROACH_RANGE:
+			var slot := _approach_point(target_pos)
+			var press_in := not _surrounding \
+				or global_position.distance_to(slot) <= SURROUND_SLOT_DIST \
+				or dist <= BUILDING_PRESS_DIST
+			var dest := target_pos
+			if _surround_anchor != Vector2.ZERO:
+				dest = _surround_anchor
+			if not press_in:
+				dest = slot
+			var to_dest := dest - global_position
+			if to_dest.length() > 6.0:
+				# 压塔时只要目标点到塔身阻挡区之间没墙就行，不要把塔自己的碰撞盒当成墙
+				var stop_before := maxf(_surround_radius, target_reach) if press_in else 0.0
+				if _straight_reach_clear(dest, stop_before):
+					var approach := to_dest.normalized()
+					approach = _avoid_walls(approach)
+					approach = _avoid_dir(approach)
+					linear_velocity = linear_velocity.move_toward(
+						approach * _walk_speed, ACCEL * delta)
+					_face(to_target.x)
+					_play_run()
+					return
+			# 直线被墙/悬崖挡住：重新用 A* 绕到包围位
+			chase_goal = slot if _surrounding else target_pos
+			chasing = true
 		_chase_timer -= delta
 		if _chase_timer <= 0.0:
 			_chase_timer = 0.45
@@ -903,7 +1283,7 @@ func _update_attack(delta: float) -> void:
 		if projectile_scene != null:
 			_shoot_projectile(target)
 		elif target.has_method("take_damage"):
-			target.take_damage(attack_damage)
+			target.take_damage(attack_damage, self)
 	if _attack_anim_left <= 0.0:
 		_play_idle()
 
@@ -925,6 +1305,9 @@ func _should_abandon_chase(dist: float, delta: float) -> bool:
 func _abandon_chase(target: Node2D) -> void:
 	_ignored_target = target
 	_ignored_timer = CHASE_IGNORE_TIME
+	# 塔楼放出来的剑士：敌人跑掉了就回塔
+	if _return_to_tower_if_ordered():
+		return
 	var back := _chase_origin
 	var pf := _get_pathfinder()
 	if pf != null and pf.has_method("resolve_open_goal"):
@@ -952,13 +1335,25 @@ func _update_mine(delta: float) -> void:
 	if dist > MINE_DIST:
 		_mine_approach_time = 0.0
 		if _follow_path(delta):
+			_ignore_mine(mine)
 			_clear_mining()
 			_state = "idle"
 			return
 		_track_stuck(delta)
+		# 速度可能被卡住的抖动反复顶回 30 以上，用净位移看门狗兜底
+		_mine_progress_timer += delta
+		if _mine_progress_timer >= MINE_PROGRESS_WINDOW:
+			if global_position.distance_to(_mine_last_pos) < MINE_PROGRESS_MIN:
+				_ignore_mine(mine)
+				_clear_mining()
+				_state = "idle"
+				return
+			_mine_last_pos = global_position
+			_mine_progress_timer = 0.0
 		if linear_velocity.length() < 30.0:
 			_blocked_time += delta
 			if _blocked_time >= 2.5:
+				_ignore_mine(mine)
 				_clear_mining()
 				_state = "idle"
 				return
@@ -966,13 +1361,17 @@ func _update_mine(delta: float) -> void:
 			_blocked_time = 0.0
 		return
 
-	# 进入可挖范围后继续贴近矿堆，避免站在离矿很远的地方挖
-	if dist > MINE_WORK_DIST:
+	# 进入可挖范围后贴近自己分到的圈位，避免所有矿工挤在同一个点
+	var work_point := _mine_work_point
+	if work_point == Vector2.ZERO:
 		var outward: Vector2 = mine.get_meta("outward", Vector2.DOWN)
-		var work_point := mine.global_position + outward * MINE_WORK_DIST
-		var to_work := work_point - global_position
+		work_point = mine.global_position + outward * MINE_WORK_DIST
+	var to_work := work_point - global_position
+	if to_work.length() <= MINE_WORK_ARRIVE_DIST:
+		_mine_approach_time = 0.0
+	else:
 		_mine_approach_time += delta
-		if to_work.length() > 16.0 and _mine_approach_time < 1.2:
+		if _mine_approach_time < MINE_APPROACH_TIME:
 			var dir := to_work.normalized()
 			var desired := dir * minf(_walk_speed, to_work.length() * 6.0)
 			linear_velocity = linear_velocity.move_toward(desired, ACCEL * delta)
@@ -1003,7 +1402,7 @@ func _shoot_projectile(target: Node2D) -> void:
 	var arrow := projectile_scene.instantiate()
 	get_parent().add_child(arrow)
 	arrow.global_position = global_position
-	arrow.launch(team, target, attack_damage)
+	arrow.launch(team, target, attack_damage, self)
 
 
 # ---------- 移动与避让 ----------
@@ -1161,6 +1560,7 @@ func _follow_path(delta: float) -> bool:
 		return at_end
 
 	var dir := offset.normalized()
+	var raw_dir := dir
 	if _straight_move and _friendly_blocking(dir):
 		# 前面已经有人了就停住，让后面出来的兵自然挤在旁边
 		linear_velocity = linear_velocity.move_toward(Vector2.ZERO, IDLE_BRAKE * delta)
@@ -1169,10 +1569,30 @@ func _follow_path(delta: float) -> bool:
 	if not _straight_move and not _stair_mode:
 		dir = _avoid_walls(dir)
 		dir = _avoid_dir(dir)
+		# 交战中不因友军挡路停下，否则围攻时会来回乱晃
+		if _state != "attack" and _friend_in_way(dir):
+			_friend_block_time += delta
+			if _friend_block_time <= FRIEND_BLOCK_GIVEUP:
+				# 不能把友军（尤其正在挖矿的矿工）一路推走：先刹车，并重新寻路绕开
+				_friend_repath_timer -= delta
+				if _friend_repath_timer <= 0.0:
+					_friend_repath_timer = FRIEND_REPATH_INTERVAL
+					_repath(_repath_goal if _repath_goal != Vector2.ZERO else _target)
+				linear_velocity = linear_velocity.move_toward(Vector2.ZERO, ATTACK_BRAKE * delta)
+				_face(offset.x)
+				_play_idle()
+				return false
+		else:
+			_friend_block_time = 0.0
+	if not _straight_move:
+		_assist_push(raw_dir)
 	var move_speed := _walk_speed
 	var pf := _get_pathfinder()
 	if pf != null and pf.has_method("is_water") and pf.is_water(global_position):
 		move_speed *= WATER_SPEED_FACTOR
+	# 边走边打时移速降为 1/3
+	if _state == "move" and _move_fire_target != null:
+		move_speed *= MOVING_ATTACK_SPEED_FACTOR
 	var desired := dir * move_speed
 	var accel := ACCEL
 	if at_end:
@@ -1181,7 +1601,10 @@ func _follow_path(delta: float) -> bool:
 		accel = 4200.0
 	linear_velocity = linear_velocity.move_toward(desired, accel * delta)
 	_face(offset.x)
-	_play_run()
+	if _state == "move" and _attack_anim_left > 0.0:
+		_attack_anim_left -= delta
+	else:
+		_play_run()
 	return false
 
 
@@ -1198,6 +1621,25 @@ func _friendly_blocking(dir: Vector2) -> bool:
 		if dist <= 0.01 or dist > CROWD_STOP_DIST:
 			continue
 		if dir.dot(to / dist) > 0.25:
+			return true
+	return false
+
+
+## 前进方向上是否有停下、干活或交战中的友军；移动中的友军会自己让开，不算挡路
+func _friend_in_way(dir: Vector2) -> bool:
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		var other_team = other.get("team")
+		if other_team == null or int(other_team) != team:
+			continue
+		if other.has_method("is_move_ordered") and bool(other.call("is_move_ordered")):
+			continue
+		var to: Vector2 = (other as Node2D).global_position - global_position
+		var dist := to.length()
+		if dist <= 6.0 or dist > FRIEND_IN_WAY_DIST:
+			continue
+		if dir.dot(to / dist) >= FRIEND_IN_WAY_DOT:
 			return true
 	return false
 
@@ -1220,12 +1662,34 @@ func _avoid_walls(dir: Vector2) -> Vector2:
 	return (dir + side * signf(push) * 0.6).normalized()
 
 
+## 从当前位置到目标点的直线是否可走。stop_before 用于目标本身在建筑阻挡区里的情况，
+## 离目标这么近就停止采样，避免把建筑自己的碰撞盒当成墙。
+func _straight_reach_clear(dest: Vector2, stop_before := 0.0) -> bool:
+	var pf := _get_pathfinder()
+	if pf == null or not pf.has_method("is_walkable_point"):
+		return true
+	var from := _move_center_point()
+	var delta := dest - from
+	var dist := delta.length()
+	if dist <= 0.01:
+		return true
+	var usable := maxf(dist - stop_before, 0.0)
+	if usable <= 1.0:
+		return true
+	var dir := delta / dist
+	var steps := int(ceil(usable / 24.0))
+	for i in range(1, steps + 1):
+		var p := from + dir * (usable * float(i) / float(steps))
+		if not pf.is_walkable_point(p):
+			return false
+	return true
+
+
 func _avoid_dir(dir: Vector2) -> Vector2:
 	var away := Vector2.ZERO
-	var side_sum := Vector2.ZERO
-
+	var ahead_weight := 0.0
 	for other in get_tree().get_nodes_in_group("units"):
-		if other == self or not (other is Node2D):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
 			continue
 		var delta_pos: Vector2 = (other as Node2D).global_position - global_position
 		var dist := delta_pos.length()
@@ -1233,20 +1697,56 @@ func _avoid_dir(dir: Vector2) -> Vector2:
 			continue
 		var strength := 1.0 - dist / AVOID_RADIUS
 		away += (-delta_pos / dist) * strength
-
 		var forward_dot := dir.dot(delta_pos / dist)
 		if forward_dot > 0.45:
-			var side := Vector2(-dir.y, dir.x)
-			if side.dot(delta_pos) > 0.0:
-				side = -side
-			if absf(side.dot(delta_pos)) < 0.5:
-				side = Vector2(-dir.y, dir.x) if (int(get_instance_id()) & 1) == 0 else Vector2(dir.y, -dir.x)
-			side_sum += side * strength * forward_dot
+			ahead_weight += strength * forward_dot
 
-	var steer := dir + away * AVOID_WEIGHT + side_sum * 0.55
+	var steer := dir + away * AVOID_WEIGHT
+	if ahead_weight > 0.001:
+		# 侧向选择取决于整群单位的平均位置，而不是逐个单位判定，
+		# 否则人群稍微错位就会左右翻转，看起来一直在摇摆
+		var side := Vector2(-dir.y, dir.x)
+		var lateral := side.dot(away)
+		var side_sign := signf(lateral)
+		if absf(lateral) < 0.05:
+			side_sign = 1.0 if (int(get_instance_id()) & 1) == 0 else -1.0
+		steer += side * side_sign * 0.4 * minf(ahead_weight, 1.5)
 	if steer.length() < 0.01:
 		return dir
-	return steer.normalized()
+	var result := steer.normalized()
+	# 平滑转向，避免相邻两帧方向突变
+	if _steer_dir != Vector2.ZERO and _steer_dir.dot(result) > 0.2:
+		result = _steer_dir.lerp(result, 0.35).normalized()
+	_steer_dir = result
+	return result
+
+
+## 贴身推挤：把正前方挡路的友军顺着前进方向带起来，保证所有单位都能被推动
+func _assist_push(dir: Vector2) -> void:
+	var my_speed := linear_velocity.length()
+	if my_speed < 20.0:
+		return
+	var want := my_speed * PUSH_ASSIST_SPEED_RATIO
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		var other_team = other.get("team")
+		if other_team == null or int(other_team) != team:
+			continue
+		var to: Vector2 = (other as Node2D).global_position - global_position
+		var dist := to.length()
+		if dist <= 0.01 or dist > PUSH_CONTACT_DIST:
+			continue
+		var push_dir := to / dist
+		if dir.dot(push_dir) < 0.4:
+			continue
+		var other_vel = other.get("linear_velocity")
+		if not (other_vel is Vector2):
+			continue
+		var along: float = (other_vel as Vector2).dot(push_dir)
+		if along < want:
+			other.set("linear_velocity",
+				(other_vel as Vector2) + push_dir * (want - along))
 
 
 # ---------- 水面与脚步特效 ----------

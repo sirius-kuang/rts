@@ -45,8 +45,6 @@ const CASTLE_WATER_RADIUS := 6.0
 ## 地面用的纯草地切片（左侧大片草地的内部）
 const GRASS_REGION := Rect2i(36, 36, 64, 64)
 
-const T0_ORIGIN := Vector2i(0, 0)
-
 ## 高台边缘碰撞条厚度（世界像素）
 const COLLISION_THICKNESS := 8.0
 ## 两座金矿中心之间至少相隔的格数，避免矿堆挤在一起
@@ -69,13 +67,31 @@ const STAIR_MID_RIGHT := Vector2i(4, 1)
 
 enum Kind { GROUND, WALL }
 
+## 高台类型数量范围：极小 / 细长 / 普通
+const TINY_PLATEAU_MIN := 1
+const TINY_PLATEAU_MAX := 3
+const ELONGATED_PLATEAU_MIN := 1
+const ELONGATED_PLATEAU_MAX := 3
+const NORMAL_PLATEAU_MIN := 5
+const NORMAL_PLATEAU_MAX := 10
+## 小概率把高台轮廓再挖成“沙漏型”
+const HOURGLASS_CHANCE := 0.06
+## 拦河石：尝试概率、同一条石带最多连续几块、从河心向两岸最多探多少格、只留一个缺口时用单缺口
+const RIVER_STONE_BAR_CHANCE := 0.8
+const RIVER_BAR_MAX_RUN := 5
+const RIVER_BAR_MAX_SPAN := 12
+const RIVER_BAR_SINGLE_GAP_CHANCE := 0.6
+## 湖心石数量 = 水域格数 / 每格所需石头数，并夹在上下限之间
+const WATER_STONE_AREA_PER_STONE := 22
+const WATER_STONE_MIN := 2
+const WATER_STONE_MAX := 18
+
 @export var map_width := 60
 @export var map_height := 60
-@export var plateau_count := 12
-@export var plateau_min_width := 8
-@export var plateau_max_width := 12
-@export var plateau_min_height := 6
-@export var plateau_max_height := 8
+@export var plateau_min_width := 10
+@export var plateau_max_width := 20
+@export var plateau_min_height := 8
+@export var plateau_max_height := 12
 @export_range(0.0, 1.0, 0.05) var ramp_chance := 0.8
 @export var castle_clear_radius := 4
 ## 金矿堆总数；左右半场配对生成、纵向铺开，多出的一座给玩家半场，略微利好玩家
@@ -188,8 +204,6 @@ func _generate() -> void:
 	_clear_castle_area(left)
 	_clear_castle_area(right)
 	_connect_castles(left, right)
-	# 楼梯可能没生成或入口被围死，先补一次，后面的石头/金矿会避开新入口
-	_repair_plateau_access(left)
 
 	# 装饰和单位挂在同一个 Y 排序父节点下，才能像草丛一样按脚底位置互相遮挡
 	_decor_root = get_parent() as Node2D
@@ -199,8 +213,8 @@ func _generate() -> void:
 	_place_bushes(left, right)
 	_place_neutral_towers(left, right)
 
-	# 石头群可能刚好切断某个入口，放完装饰后再兜底检查一次
-	_repair_plateau_access(left)
+	# 所有楼梯都放完后统一重算高台顶部草块纹理
+	_refresh_plateau_top_tiles()
 	_refresh_stair_backgrounds()
 	_build_occluder_g()
 	_paint()
@@ -411,26 +425,22 @@ func _place_plateaus(left: Vector2i, right: Vector2i) -> void:
 	var left_zone := _castle_zone(left)
 	var right_zone := _castle_zone(right)
 	# 先按种子决定这局的高台类型和数量，再按计划逐个生成
+	var tiny_count := _rng.randi_range(TINY_PLATEAU_MIN, TINY_PLATEAU_MAX)
+	var elongated_count := _rng.randi_range(ELONGATED_PLATEAU_MIN, ELONGATED_PLATEAU_MAX)
+	var normal_count := _rng.randi_range(NORMAL_PLATEAU_MIN, NORMAL_PLATEAU_MAX)
 	var plans: Array[String] = []
-	for i in plateau_count:
+	for i in normal_count:
 		plans.append("normal")
-	# 约 5% 极小（面积 <=15、上不去），约 10% 长宽差距很大
-	var tiny_count := mini(maxi(1, roundi(plateau_count * 0.05)), plateau_count)
 	for i in tiny_count:
-		plans[i] = "tiny"
-	if plateau_count > tiny_count:
-		var elongated_count := mini(maxi(1, roundi(plateau_count * 0.10)),
-			plateau_count - tiny_count)
-		var pool: Array[int] = []
-		for i in range(tiny_count, plateau_count):
-			pool.append(i)
-		for i in range(pool.size() - 1, 0, -1):
-			var j := _rng.randi_range(0, i)
-			var tmp := pool[i]
-			pool[i] = pool[j]
-			pool[j] = tmp
-		for i in elongated_count:
-			plans[pool[i]] = "elongated"
+		plans.append("tiny")
+	for i in elongated_count:
+		plans.append("elongated")
+	# 打乱顺序，避免第一座（不放楼梯的那座）总是同一类型
+	for i in range(plans.size() - 1, 0, -1):
+		var j := _rng.randi_range(0, i)
+		var tmp := plans[i]
+		plans[i] = plans[j]
+		plans[j] = tmp
 
 	var attempts := 0
 	var plan_attempts := 0
@@ -441,30 +451,42 @@ func _place_plateaus(left: Vector2i, right: Vector2i) -> void:
 		var w: int
 		var h: int
 		if kind == "tiny":
-			if _rng.randf() < 0.5:
-				w = 3
-				h = 4
-			else:
-				w = 4
-				h = 3
+			# 极小：1x1 到 4x4
+			w = _rng.randi_range(1, 4)
+			h = _rng.randi_range(1, 4)
 		elif kind == "elongated":
-			# 长宽差距明显；多次放不下时缩小但保持长条
-			var shrink := mini(plan_attempts / 400, 3)
+			# 细长：8-16 x 2-6，横竖随机
 			if _rng.randf() < 0.5:
-				w = mini(map_width - 8, _rng.randi_range(plateau_max_width + 1, plateau_max_width + 4)) - shrink
-				h = _rng.randi_range(3, 5)
+				w = _rng.randi_range(8, 16)
+				h = _rng.randi_range(2, 6)
 			else:
-				w = _rng.randi_range(3, 4)
-				h = mini(map_height - 8, _rng.randi_range(plateau_max_height + 1, plateau_max_height + 4)) - shrink
-			w = maxi(w, 3)
-			h = maxi(h, 3)
+				w = _rng.randi_range(2, 6)
+				h = _rng.randi_range(8, 16)
 		else:
-			# 放不下时逐步缩小，尽量保证计划数量都能生成
+			# 普通：10-20 x 8-12；多次放不下时小幅缩小
 			var shrink := mini(plan_attempts / 1600, 2)
-			w = maxi(_rng.randi_range(plateau_min_width, plateau_max_width) - shrink, 6)
-			h = maxi(_rng.randi_range(plateau_min_height, plateau_max_height) - shrink, 5)
-		var px := _rng.randi_range(2, map_width - w - 2)
-		var py := _rng.randi_range(2, map_height - h - 4)
+			w = maxi(_rng.randi_range(plateau_min_width, plateau_max_width) - shrink,
+				plateau_min_width)
+			h = maxi(_rng.randi_range(plateau_min_height, plateau_max_height) - shrink,
+				plateau_min_height)
+		# 允许贴到地图内圈边缘，但给南侧的岩壁留一行
+		var px := _rng.randi_range(1, maxi(1, map_width - w - 1))
+		var py := _rng.randi_range(1, maxi(1, map_height - h - 2))
+		# 大幅提高贴边生成概率：高台可以越过地图边界被裁掉一部分（约 10%~25%）
+		if plan_attempts < 400 and w >= 4 and h >= 4 and _rng.randf() < 0.5:
+			match _rng.randi_range(0, 3):
+				0:
+					px = -maxi(1, mini(w - 2,
+						roundi(w * _rng.randf_range(0.1, 0.25))))
+				1:
+					px = map_width - w + maxi(1, mini(w - 2,
+						roundi(w * _rng.randf_range(0.1, 0.25))))
+				2:
+					py = -maxi(1, mini(h - 2,
+						roundi(h * _rng.randf_range(0.1, 0.25))))
+				3:
+					py = map_height - h + maxi(1, mini(h - 2,
+						roundi(h * _rng.randf_range(0.1, 0.25))))
 		var top := Rect2i(px, py, w, h)
 		var footprint := _plateau_footprint(top)
 
@@ -522,74 +544,81 @@ func _build_plateau(top: Rect2i) -> void:
 
 	var column_h := _build_wall(shape)
 
-	# 第一座高台固定不放楼梯；面积不超过 15 的高台也一定上不去
+	# 第一座高台固定不放楼梯；面积不超过 16 的高台也不放
 	var stair_cells := {}
-	# 最后一座高台兜底：如果整张图还没有楼梯，强制尝试一次
-	var last_chance := _plateaus.size() >= plateau_count and ramps_made == 0
-	var want_ramp := shape.size() > 15 and _plateaus.size() != 1 \
-		and (_rng.randf() < ramp_chance or last_chance)
+	var want_ramp := shape.size() > 16 and _plateaus.size() != 1 \
+		and _rng.randf() < ramp_chance
 	if want_ramp:
-		# 每座高台最多一条南面短楼梯 + 一条侧边长楼梯，左右随机
-		if not column_h.is_empty():
-			var south_side := -1 if (_rng.randi() & 1) == 0 else 1
-			var south := _build_stairs(south_side, shape)
-			if south.is_empty():
-				south = _build_stairs(-south_side, shape)
-			stair_cells.merge(south)
-			if not south.is_empty():
-				ramps_made += 1
-		var edge_side := -1 if (_rng.randi() & 1) == 0 else 1
-		var edge := _build_edge_stairs(edge_side, shape)
-		if edge.is_empty():
-			edge = _build_edge_stairs(-edge_side, shape)
-		stair_cells.merge(edge)
-		if not edge.is_empty():
+		# 最多尝试 3 条短楼梯 + 2 条长楼梯，左右随机，失败换另一侧
+		for i in 3:
+			var side := -1 if (_rng.randi() & 1) == 0 else 1
+			var placed := _build_stairs(side, shape)
+			if placed.is_empty():
+				placed = _build_stairs(-side, shape)
+			if placed.is_empty():
+				break
+			stair_cells.merge(placed)
+			ramps_made += 1
+		for i in 2:
+			var side := -1 if (_rng.randi() & 1) == 0 else 1
+			var placed := _build_edge_stairs(side, shape)
+			if placed.is_empty():
+				placed = _build_edge_stairs(-side, shape)
+			if placed.is_empty():
+				break
+			stair_cells.merge(placed)
 			ramps_made += 1
 
-	# 顶部草地选块：楼梯上下方向按“空”处理露出边缘；
-	# 左右只有 U 本身属于高台草地时才算有东西，楼梯底部 S 按空处理
-	for cell in shape:
-		var n: Vector2i = cell + Vector2i(0, -1)
-		var s: Vector2i = cell + Vector2i(0, 1)
-		var w: Vector2i = cell + Vector2i(-1, 0)
-		var e: Vector2i = cell + Vector2i(1, 0)
-		var has_n := shape.has(n) and not stair_cells.has(n)
-		var has_s := shape.has(s) and not stair_cells.has(s)
-		var has_w := _side_has_ground(w, shape, stair_cells)
-		var has_e := _side_has_ground(e, shape, stair_cells)
-		_top_tiles[cell] = _edge_atlas(has_n, has_s, has_w, has_e)
+	# 顶部草地纹理等所有楼梯（包括补入口时后加的）放完后统一重算。
 
 	# 楼梯 U 也当作墙参与左右端图块选择
 	_paint_wall_art(column_h, shape, stair_cells)
 
 
+## 楼梯上下方向按“空”处理露出边缘；左右只有 U 本身属于高台草地时才算有东西。
+## 必须在地图生成末尾、所有补入口楼梯都放完之后调用，否则后加的楼梯下方草块会错纹理。
+func _refresh_plateau_top_tiles() -> void:
+	for cell in _plateau_cells:
+		var n: Vector2i = cell + Vector2i(0, -1)
+		var s: Vector2i = cell + Vector2i(0, 1)
+		var w: Vector2i = cell + Vector2i(-1, 0)
+		var e: Vector2i = cell + Vector2i(1, 0)
+		var has_n := _plateau_cells.has(n) and not _stair_cells.has(n)
+		var has_s := _plateau_cells.has(s) and not _stair_cells.has(s)
+		var has_w := _side_has_ground(w, _plateau_cells, _stair_cells)
+		var has_e := _side_has_ground(e, _plateau_cells, _stair_cells)
+		_top_tiles[cell] = _edge_atlas(has_n, has_s, has_w, has_e)
+
+
 ## 高台顶部轮廓：矩形削掉北/西/东的随机边缘，南边允许少量凹陷
 func _make_top_shape(top: Rect2i, south_y: int) -> Dictionary:
 	var shape := {}
-	for y in range(top.position.y, top.end.y):
-		for x in range(top.position.x, top.end.x):
+	# 贴边高台会越过地图边界，只保留地图内的格子（被裁掉一部分面积）。
+	# 越过底边时为南侧岩壁预留最外一圈，保证 G 下面仍然有 W。
+	var clip_bottom := top.end.y > map_height
+	var bottom_limit := map_height - 1 if clip_bottom else map_height
+	for y in range(maxi(0, top.position.y), mini(bottom_limit, top.end.y)):
+		for x in range(maxi(0, top.position.x), mini(map_width, top.end.x)):
 			shape[Vector2i(x, y)] = true
 
+	# 边缘格按概率侵蚀，并向内逐格延伸：每进一格概率减 10%，直到 0；
+	# 只有外侧相邻格已被侵蚀，内侧格才会判定（侵蚀前沿连续）
 	for x in range(top.position.x, top.end.x):
-		if _rng.randf() < 0.4:
-			shape.erase(Vector2i(x, top.position.y))
-
+		_erode_inward(shape, Vector2i(x, top.position.y), Vector2i(0, 1), 0.4)
 	for y in range(top.position.y + 1, south_y):
-		if _rng.randf() < 0.3:
-			shape.erase(Vector2i(top.position.x, y))
-		if _rng.randf() < 0.3:
-			shape.erase(Vector2i(top.end.x - 1, y))
+		_erode_inward(shape, Vector2i(top.position.x, y), Vector2i(1, 0), 0.3)
+		_erode_inward(shape, Vector2i(top.end.x - 1, y), Vector2i(-1, 0), 0.3)
 
-	# 南侧左右端随机缩进一格，形成错位台阶；中间保持连续
-	if _rng.randf() < 0.45:
-		shape.erase(Vector2i(top.position.x, south_y))
-	if _rng.randf() < 0.45:
-		shape.erase(Vector2i(top.end.x - 1, south_y))
-
-	# 南边中间偶尔也缩进，制造更多靠上的墙排，楼梯可以放在非最底排
+	# 南侧左右端缩进后继续向内部延伸
+	_erode_inward(shape, Vector2i(top.position.x, south_y), Vector2i(0, -1), 0.5)
+	_erode_inward(shape, Vector2i(top.end.x - 1, south_y), Vector2i(0, -1), 0.5)
+	# 南边中间也向内侵蚀，制造更多靠上的墙排
 	for x in range(top.position.x + 1, top.end.x - 1):
-		if _rng.randf() < 0.22:
-			shape.erase(Vector2i(x, south_y))
+		_erode_inward(shape, Vector2i(x, south_y), Vector2i(0, -1), 0.2)
+
+	# 小概率挖成沙漏型：最窄处比最宽处窄 4 格以上
+	if _rng.randf() < HOURGLASS_CHANCE:
+		_carve_hourglass(shape, top)
 
 	# 平滑轮廓：去掉只有 1 个相邻格的单格突起，边缘以 1~2 格的段为主
 	for i in 2:
@@ -603,7 +632,121 @@ func _make_top_shape(top: Rect2i, south_y: int) -> Dictionary:
 				lonely.append(cell)
 		for cell in lonely:
 			shape.erase(cell)
+
+	# 不允许出现甜甜圈式的内部空洞
+	_fill_enclosed_holes(shape, top)
+
+	# 极小高台可能被侵蚀空，保底留一格（贴边时也不能落到地图外/岩壁预留行）
+	if shape.is_empty():
+		var cx := clampi(top.position.x + int(top.size.x * 0.5), 0, map_width - 1)
+		var max_cy := map_height - 2 if clip_bottom else map_height - 1
+		var cy := clampi(top.position.y + int(top.size.y * 0.5), 0, maxi(0, max_cy))
+		shape[Vector2i(cx, cy)] = true
 	return shape
+
+
+## 从边缘格开始向内侵蚀：起始格按 base_chance，内侧每格概率减 0.1，直到 0。
+## 某一格没被侵蚀时前沿立即停止，保证内侧格只有在相邻外侧格已被侵蚀时才判定。
+func _erode_inward(shape: Dictionary, start: Vector2i, dir: Vector2i,
+		base_chance: float) -> void:
+	var cell := start
+	var chance := base_chance
+	while chance > 0.0 and shape.has(cell):
+		if _rng.randf() >= chance:
+			break
+		shape.erase(cell)
+		cell += dir
+		chance -= 0.1
+
+
+## 把被高台包住、与外界不连通的空格重新填成高台，避免甜甜圈式中间空洞
+func _fill_enclosed_holes(shape: Dictionary, top: Rect2i) -> void:
+	var min_cell := Vector2i(maxi(0, top.position.x - 1), maxi(0, top.position.y - 1))
+	var max_cell := Vector2i(mini(map_width - 1, top.end.x),
+		mini(map_height - 1, top.end.y))
+	var outside := {}
+	var queue: Array[Vector2i] = []
+	for x in range(min_cell.x, max_cell.x + 1):
+		var a := Vector2i(x, min_cell.y)
+		var b := Vector2i(x, max_cell.y)
+		if not shape.has(a) and not outside.has(a):
+			outside[a] = true
+			queue.append(a)
+		if not shape.has(b) and not outside.has(b):
+			outside[b] = true
+			queue.append(b)
+	for y in range(min_cell.y, max_cell.y + 1):
+		var a := Vector2i(min_cell.x, y)
+		var b := Vector2i(max_cell.x, y)
+		if not shape.has(a) and not outside.has(a):
+			outside[a] = true
+			queue.append(a)
+		if not shape.has(b) and not outside.has(b):
+			outside[b] = true
+			queue.append(b)
+	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	while not queue.is_empty():
+		var c: Vector2i = queue.pop_back()
+		for d in dirs:
+			var n: Vector2i = c + d
+			if n.x < min_cell.x or n.x > max_cell.x or n.y < min_cell.y or n.y > max_cell.y:
+				continue
+			if shape.has(n) or outside.has(n):
+				continue
+			outside[n] = true
+			queue.append(n)
+	for y in range(min_cell.y, max_cell.y + 1):
+		for x in range(min_cell.x, max_cell.x + 1):
+			var c := Vector2i(x, y)
+			if not shape.has(c) and not outside.has(c):
+				shape[c] = true
+
+
+## 沙漏型轮廓：把中段某一行/列从两端削到比最宽处窄 4~6 格
+func _carve_hourglass(shape: Dictionary, top: Rect2i) -> void:
+	if top.size.x < 6 or top.size.y < 6:
+		return
+	var horizontal := top.size.x >= top.size.y
+	var spans := {}
+	var max_span := 0
+	for cell in shape:
+		var key: int = cell.y if horizontal else cell.x
+		var n := int(spans.get(key, 0)) + 1
+		spans[key] = n
+		max_span = maxi(max_span, n)
+	if max_span < 6:
+		return
+	var target := maxi(2, max_span - _rng.randi_range(4, 6))
+	var keys: Array = spans.keys()
+	keys.sort()
+	var lo := int(keys.size() / 3)
+	var hi := maxi(lo, int(keys.size() * 2 / 3) - 1)
+	var pick: int = int(keys[_rng.randi_range(lo, hi)])
+	var line_cells: Array[Vector2i] = []
+	if horizontal:
+		for x in range(top.position.x, top.end.x):
+			var c := Vector2i(x, pick)
+			if shape.has(c):
+				line_cells.append(c)
+	else:
+		for y in range(top.position.y, top.end.y):
+			var c := Vector2i(pick, y)
+			if shape.has(c):
+				line_cells.append(c)
+	if line_cells.size() <= target:
+		return
+	var remove := line_cells.size() - target
+	var left := 0
+	var right := line_cells.size() - 1
+	while remove > 0 and left <= right:
+		shape.erase(line_cells[left])
+		left += 1
+		remove -= 1
+		if remove <= 0:
+			break
+		shape.erase(line_cells[right])
+		right -= 1
+		remove -= 1
 
 
 ## 左右相邻是否算连续高台：U、L/U 算有；L/S 或空算没有
@@ -663,7 +806,8 @@ func _build_wall(shape: Dictionary) -> Dictionary:
 		if shape.has(cell + Vector2i(0, 1)):
 			continue
 		var w: Vector2i = cell + Vector2i(0, 1)
-		if not _inside_interior(w.x, w.y):
+		# 地图边缘行也要正常铺岩壁，和内部格子同一套逻辑
+		if w.x < 0 or w.x >= map_width or w.y < 0 or w.y >= map_height:
 			continue
 		_cells[w.y][w.x] = Kind.WALL
 		_rock_cells[w] = true
@@ -1054,97 +1198,6 @@ func _bfs_connected(start: Vector2i, goal: Vector2i) -> bool:
 	return false
 
 
-## 把高台按四邻连通性分组，用来逐块检查能不能上去
-func _plateau_components() -> Array:
-	var seen := {}
-	var groups: Array = []
-	for cell in _plateau_cells:
-		if seen.has(cell):
-			continue
-		var comp: Array[Vector2i] = []
-		var queue: Array[Vector2i] = [cell]
-		seen[cell] = true
-		while not queue.is_empty():
-			var c: Vector2i = queue.pop_back()
-			comp.append(c)
-			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var n: Vector2i = c + d
-				if _plateau_cells.has(n) and not seen.has(n):
-					seen[n] = true
-					queue.append(n)
-		groups.append(comp)
-	return groups
-
-
-## 找一个能连到已可达地面的高台边缘格。优先左右方向：
-## 那里有现成的坡道贴图，竖直方向兜底只开斜线通道。
-func _find_plateau_link(comp: Array[Vector2i], reach: Dictionary) -> Dictionary:
-	var dirs := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
-	var best := {}
-	var best_score := -100
-	for high in comp:
-		if not _can_stand(high) or _mine_cells.has(high):
-			continue
-		for d in dirs:
-			var low: Vector2i = high + d
-			if low.x <= 0 or low.x >= map_width - 1 or low.y <= 0 or low.y >= map_height - 1:
-				continue
-			if _plateau_cells.has(low) or not _can_stand(low) or not reach.has(low) \
-					or _mine_cells.has(low):
-				continue
-			var score := 2 if d.x != 0 else 1
-			# 坡道内侧最好还是高台，贴图才对得上
-			if _is_plateau_ground(high - d):
-				score += 1
-			if _stair_cells.has(high):
-				score -= 1
-			if score > best_score:
-				best_score = score
-				best = {"high": high, "low": low, "dir": d}
-	return best
-
-
-func _link_plateau_component(comp: Array[Vector2i], reach: Dictionary) -> bool:
-	var link := _find_plateau_link(comp, reach)
-	if link.is_empty():
-		return false
-	var high: Vector2i = link["high"]
-	var low: Vector2i = link["low"]
-	var d: Vector2i = link["dir"]
-	# 左右入口且内侧仍是高台时，用现成坡道瓦片，看起来就是正常楼梯
-	if d.x != 0 and not _stair_cells.has(high) and _is_plateau_ground(high - d):
-		var top_art := RAMP_LEFT_TOP if d.x < 0 else RAMP_RIGHT_TOP
-		_place_stair_u(high, top_art)
-		_stair_grass_dir[high] = Vector2i(-d.x, 0)
-	_stair_open_edges[high] = low
-	_stair_diagonals.append([low, high])
-	ramps_made += 1
-	return true
-
-
-## 生成完再验一遍可达性：没有楼梯、或楼梯入口被地形围死的高台，
-## 在它和已可达地面之间直接补一个入口，保证每块高台都能上去。
-func _repair_plateau_access(left: Vector2i) -> void:
-	var start := left + Vector2i(0, 2)
-	var reach := _reachable_from(start)
-	var repaired := 0
-	for comp in _plateau_components():
-		var accessible := false
-		for cell in comp:
-			if reach.has(cell):
-				accessible = true
-				break
-		if accessible:
-			continue
-		if _link_plateau_component(comp, reach):
-			repaired += 1
-			reach = _reachable_from(start)
-		else:
-			print("MapGenerator: 高台无法连接 ", comp[0], " size=", comp.size())
-	if repaired > 0:
-		print("MapGenerator: 补高台入口 ", repaired, " 个")
-
-
 # ---------- 装饰：石头与树丛 ----------
 
 func _stair_protected_cells() -> Dictionary:
@@ -1216,12 +1269,12 @@ func _place_stones(left: Vector2i, right: Vector2i) -> void:
 		if center.x < 0:
 			break
 		var center_on_plateau := _is_plateau_ground(center)
-		# 大多数是 2~3 块的小石堆，只有少量单块
+		# 石堆大小：1 块 10%，2 块 50%，3 块 40%
 		var group_size := 2
 		var roll := _rng.randf()
-		if roll < 0.12:
+		if roll < 0.10:
 			group_size = 1
-		elif roll > 0.68:
+		elif roll >= 0.60:
 			group_size = 3
 		var group_cells: Array[Vector2i] = [center]
 		var tries := 0
@@ -1307,10 +1360,80 @@ func _ensure_water_rock_frames() -> void:
 			_make_strip_frames(tex, Vector2i(64, 64), 16, 9.0))
 
 
+## 在河面横着摆一排石头，留 1~2 格缺口，形成“拦河石坝”
+func _place_river_stone_bar() -> void:
+	if _river_path_points.size() < 8:
+		return
+	if _rng.randf() >= RIVER_STONE_BAR_CHANCE:
+		return
+	var n := _river_path_points.size()
+	var idx := _rng.randi_range(n / 4, (n * 3) / 4)
+	var prev: Vector2i = _river_path_points[idx - 1]
+	var next: Vector2i = _river_path_points[idx + 1] if idx + 1 < n \
+		else _river_path_points[idx]
+	var flow := Vector2(next - prev)
+	if flow == Vector2.ZERO:
+		return
+	# 河岸沿水流方向延伸；拦河石沿河岸法线方向横跨河面
+	var normal := Vector2(-flow.y, flow.x).normalized()
+	var center: Vector2i = _river_path_points[idx]
+	var half_a: Array[Vector2i] = []
+	var half_b: Array[Vector2i] = []
+	for side in 2:
+		var direction := normal if side == 0 else -normal
+		var offset := Vector2.ZERO
+		for _step in RIVER_BAR_MAX_SPAN:
+			offset += direction
+			var cell := center + Vector2i(roundi(offset.x), roundi(offset.y))
+			if not _water_cells.has(cell):
+				break
+			if cell == center or half_a.has(cell) or half_b.has(cell):
+				continue
+			if side == 0:
+				half_a.append(cell)
+			else:
+				half_b.append(cell)
+	var cells: Array[Vector2i] = []
+	for i in range(half_a.size() - 1, -1, -1):
+		cells.append(half_a[i])
+	cells.append(center)
+	cells.append_array(half_b)
+	if cells.size() < 3:
+		return
+	# 先随机留 1–2 个缺口，再保证任何一段连续石带都不超过 RIVER_BAR_MAX_RUN 块
+	var gap_count := 1 if _rng.randf() < RIVER_BAR_SINGLE_GAP_CHANCE else 2
+	var gaps := {}
+	var guard := 0
+	while gaps.size() < gap_count and guard < 20:
+		guard += 1
+		gaps[_rng.randi_range(0, cells.size() - 1)] = true
+	var run := 0
+	for i in cells.size():
+		if gaps.has(i):
+			run = 0
+			continue
+		run += 1
+		if run > RIVER_BAR_MAX_RUN:
+			gaps[i] = true
+			run = 0
+	for i in cells.size():
+		if gaps.has(i):
+			continue
+		var cell := cells[i]
+		if _water_stone_cells.has(cell):
+			continue
+		var variant := _rng.randi_range(0, WATER_ROCK_TEXTURES.size() - 1)
+		_water_stone_cells[cell] = variant
+		_spawn_water_rock(cell, variant)
+
+
 func _place_water_stones() -> void:
 	if _water_cells.size() < 8:
 		return
-	var target := clampi(int(_water_cells.size() / 18), 2, 7)
+	_place_river_stone_bar()
+	# 水中石头数量随水域面积增减
+	var target := clampi(int(_water_cells.size() / WATER_STONE_AREA_PER_STONE),
+		WATER_STONE_MIN, WATER_STONE_MAX)
 	var keys := _water_cells.keys()
 	var placed := 0
 	var tries := 0
@@ -1718,8 +1841,20 @@ func _place_bushes(left: Vector2i, right: Vector2i) -> void:
 		var belt_rx: float = belt["rx"]
 		var belt_ry: float = belt["ry"]
 		var belt_theta: float = belt["theta"]
-		_add_bush_patch(belt_center, belt_rx, belt_ry, belt_theta, \
-			_rng.randf() < 0.5, zones, protected)
+		# 长草带用两排多团重叠，整体更茂盛（一般 75~200 个草格）
+		var dir := Vector2.from_angle(belt_theta)
+		var perp := Vector2(-dir.y, dir.x)
+		var family_a := _rng.randf() < 0.5
+		for row in [-0.45, 0.45]:
+			var row_f: float = row
+			for k in 5:
+				var t := (float(k) - 2.0) * 0.4
+				var jitter := perp * (_rng.randf_range(-0.2, 0.2) + row_f) * belt_ry
+				var off := dir * (belt_rx * t) + jitter
+				var sub_center := Vector2i(roundi(belt_center.x + off.x),
+					roundi(belt_center.y + off.y))
+				_add_bush_patch(sub_center, belt_rx * 0.7, belt_ry, belt_theta,
+					family_a, zones, protected)
 
 
 ## 在两个相邻高台之间找一条长条形草带的位置与朝向
@@ -1730,7 +1865,7 @@ func _find_bush_belt() -> Dictionary:
 			var a: Vector2 = _plateaus[i].get_center()
 			var b: Vector2 = _plateaus[j].get_center()
 			var d := a.distance_to(b)
-			if d >= 8.0 and d <= 28.0:
+			if d >= 5.0 and d <= 30.0:
 				pairs.append([a, b, d])
 	if pairs.is_empty():
 		return {}
@@ -1770,7 +1905,7 @@ func _add_bush_patch(center: Vector2i, rx: float, ry: float, theta: float, \
 			if norm > wobble:
 				continue
 			# 边缘局部稀疏，避免轮廓太光滑
-			if norm > wobble * 0.82 and _rng.randf() < 0.18:
+			if norm > wobble * 0.82 and _rng.randf() < 0.25:
 				continue
 			var ax := center.x + dx
 			var ay := center.y + dy
@@ -1885,10 +2020,10 @@ func _place_water(left: Vector2i, right: Vector2i) -> void:
 	var zones: Array = []
 	_build_castle_water_block([left, right])
 	var protected := _stair_protected_cells()
-	var lake_count := _rng.randi_range(1, 2)
+	var lake_count := _rng.randi_range(0, 2)
 	for i in lake_count:
 		_grow_lake(zones, protected)
-	if _rng.randf() < 0.95:
+	if _rng.randf() < 0.5:
 		_place_river(zones, protected)
 	print("MapGenerator: water=", _water_cells.size(), " lakes=", _lake_groups.size(),
 		" river=", _river_area, " path=", _river_path_len,
@@ -3161,27 +3296,28 @@ func _paint() -> void:
 		for x in map_width:
 			var cell := Vector2i(x, y)
 			var on_border := x == 0 or x == map_width - 1 or y == 0 or y == map_height - 1
-			var adjacent_water := false
-			if _is_plain_ground(cell):
-				adjacent_water = _water_cells.has(cell + Vector2i(0, -1)) \
-					or _water_cells.has(cell + Vector2i(0, 1)) \
-					or _water_cells.has(cell + Vector2i(-1, 0)) \
-					or _water_cells.has(cell + Vector2i(1, 0))
+			var wn := _water_cells.has(cell + Vector2i(0, -1))
+			var ws := _water_cells.has(cell + Vector2i(0, 1))
+			var ww := _water_cells.has(cell + Vector2i(-1, 0))
+			var we := _water_cells.has(cell + Vector2i(1, 0))
+			var adjacent_water := wn or ws or ww or we
 			# 水边的陆地下面垫水，让草地边缘的透明部分露出水色
 			base.set_cell(cell, _water_source if adjacent_water else _grass_source,
 				Vector2i.ZERO)
 			if _water_cells.has(cell):
 				_ground.set_cell(cell, _water_source, Vector2i.ZERO)
 			elif on_border:
-				_ground.set_cell(cell, 0, _platform_ring_atlas(map_rect, cell, T0_ORIGIN))
+				# 外圈草地同样要按相邻水域切边：地图外和邻水方向都算“没有地面”
+				var has_n := map_rect.has_point(cell + Vector2i(0, -1)) and not wn
+				var has_s := map_rect.has_point(cell + Vector2i(0, 1)) and not ws
+				var has_w := map_rect.has_point(cell + Vector2i(-1, 0)) and not ww
+				var has_e := map_rect.has_point(cell + Vector2i(1, 0)) and not we
+				_ground.set_cell(cell, _shore_source,
+					_ground_edge_atlas(has_n, has_s, has_w, has_e))
 			elif _stair_bg.has(cell):
 				_ground.set_cell(cell, 0, _stair_bg[cell])
 			elif int(_cells[y][x]) == Kind.GROUND:
 				if adjacent_water:
-					var wn := _water_cells.has(cell + Vector2i(0, -1))
-					var ws := _water_cells.has(cell + Vector2i(0, 1))
-					var ww := _water_cells.has(cell + Vector2i(-1, 0))
-					var we := _water_cells.has(cell + Vector2i(1, 0))
 					_ground.set_cell(cell, _shore_source,
 						_ground_edge_atlas(not wn, not ws, not ww, not we))
 				else:
@@ -3312,29 +3448,6 @@ func _ground_edge_atlas(has_n: bool, has_s: bool, has_w: bool, has_e: bool) -> V
 	return _edge_atlas(has_n, has_s, has_w, has_e) - Vector2i(5, 0)
 
 
-## 地图外框的 3x3 平台边缘
-func _platform_ring_atlas(rect: Rect2i, cell: Vector2i, origin: Vector2i) -> Vector2i:
-	var is_left := cell.x == rect.position.x
-	var is_right := cell.x == rect.end.x - 1
-	var is_top := cell.y == rect.position.y
-	var is_bottom := cell.y == rect.end.y - 1
-	if is_top and is_left:
-		return origin
-	if is_top and is_right:
-		return origin + Vector2i(2, 0)
-	if is_bottom and is_left:
-		return origin + Vector2i(0, 2)
-	if is_bottom and is_right:
-		return origin + Vector2i(2, 2)
-	if is_top:
-		return origin + Vector2i(1, 0)
-	if is_bottom:
-		return origin + Vector2i(1, 2)
-	if is_left:
-		return origin + Vector2i(0, 1)
-	return origin + Vector2i(2, 1)
-
-
 # ---------- 中立塔楼 ----------
 
 ## 塔身约 2x3 格，四周要留空地，且不能把两座城堡之间的通道堵死
@@ -3354,6 +3467,17 @@ func _can_place_neutral_tower(cell: Vector2i, zones: Array, protected: Dictionar
 			if _stone_cells.has(c) or _water_cells.has(c):
 				return false
 			if _in_zones(c, zones) or _bush_cells.has(c):
+				return false
+	# 入口在塔心下方约 2.5 格，入口周围必须是平地：
+	# 正下方紧挨高台的话，士兵会先绕上高台再进塔
+	for dx in range(-1, 2):
+		for dy in range(2, 5):
+			var entry := cell + Vector2i(dx, dy)
+			if _stair_cells.has(entry) or not _is_plain_ground(entry):
+				return false
+			if _stone_cells.has(entry) or _water_cells.has(entry) or _bush_cells.has(entry):
+				return false
+			if _in_zones(entry, zones):
 				return false
 	for other in _neutral_tower_cells:
 		if maxi(absi(cell.x - other.x), absi(cell.y - other.y)) < 10:
@@ -3380,7 +3504,7 @@ func _place_neutral_towers(left: Vector2i, right: Vector2i) -> void:
 		y_max = maxi(y_max, y_min)
 		var cell := Vector2i(-1, -1)
 		# 先在自己的纵向分段里找，找不到再在中间区域兜底
-		for _attempt in 80:
+		for _attempt in 120:
 			var candidate := Vector2i(
 				_rng.randi_range(mid_x - 16, mid_x + 16),
 				_rng.randi_range(y_min, mini(y_max, map_height - 8)))
@@ -3389,7 +3513,7 @@ func _place_neutral_towers(left: Vector2i, right: Vector2i) -> void:
 				break
 		if cell.x < 0:
 			# 中间区域实在放不下时，退到全图找，但仍避开城堡区
-			for _attempt in 300:
+			for _attempt in 800:
 				var candidate := Vector2i(
 					_rng.randi_range(8, map_width - 9),
 					_rng.randi_range(7, map_height - 8))

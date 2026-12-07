@@ -30,6 +30,10 @@ class SelectionOverlay extends Node2D:
 ## 多单位移动时，编队格子的间距（世界像素）
 @export var formation_spacing := 80.0
 
+## 多单位攻城时的扇形包围：相邻两人的角度间隔与扇面最大张角（弧度）
+const SIEGE_FAN_SPACING := 0.42
+const SIEGE_FAN_MAX_ARC := 2.4
+
 var _selected: Array[Node2D] = []
 
 enum Mode { NORMAL, DEPLOY }
@@ -207,15 +211,19 @@ func _order_right_click(world_pos: Vector2) -> void:
 	if not live.is_empty():
 		var tower := _pick_tower(world_pos)
 		if tower != null:
-			var tower_team = tower.get("team")
-			var hostile := tower_team != null and int(tower_team) >= 0 and int(tower_team) != player_team
-			if hostile:
-				# 敌方塔楼：右键 = 攻击
+			var can_enter := false
+			if tower.has_method("can_be_entered_by"):
+				can_enter = bool(tower.call("can_be_entered_by", player_team))
+			else:
+				var tower_team = tower.get("team")
+				can_enter = tower_team != null and int(tower_team) == player_team
+			if not can_enter:
+				# 敌方塔楼、没拆掉的中立塔楼：右键 = 攻击
 				if _order_attack(live, tower):
 					_show_marker(tower.global_position)
 					return
 			else:
-				# 中立/己方塔楼：右键 = 进去占领或驻防
+				# 己方/可进驻的废墟：右键 = 进去占领或驻防
 				for u in live:
 					if u.has_method("enter_tower"):
 						u.enter_tower(tower)
@@ -232,7 +240,7 @@ func _order_right_click(world_pos: Vector2) -> void:
 		if mine != null:
 			var ordered := false
 			for u in live:
-				if u.has_method("mine_at") and u.mine_at(mine):
+				if u.has_method("mine_at") and u.mine_at(mine, true):
 					_mark_manual(u)
 					ordered = true
 			if ordered:
@@ -258,21 +266,34 @@ func _order_attack(units: Array[Node2D], target: Node2D) -> bool:
 		return false
 
 	var target_pos := target.global_position
+	# 以队伍所在的一侧为中心展开扇形，而不是围着目标绕一整圈
+	var avg := Vector2.ZERO
+	for a in attackers:
+		avg += a.global_position - target_pos
+	var base_angle := avg.angle() if avg.length() > 1.0 else 0.0
 	attackers.sort_custom(func(a: Node2D, b: Node2D) -> bool:
-		return (a.global_position - target_pos).angle() < (b.global_position - target_pos).angle()
+		return angle_difference(base_angle, (a.global_position - target_pos).angle()) \
+			< angle_difference(base_angle, (b.global_position - target_pos).angle())
 	)
 
 	var count := attackers.size()
-	var start_angle := (attackers[0].global_position - target_pos).angle()
+	var span := minf(SIEGE_FAN_MAX_ARC, SIEGE_FAN_SPACING * float(count - 1))
+	var step := span / float(maxi(1, count - 1))
+	var start_angle := base_angle - span * 0.5
 	# 打建筑时把塔身半径算进去，包围位才会落在塔外
 	var target_reach := 0.0
 	if target.has_method("get_hit_radius"):
 		target_reach = float(target.call("get_hit_radius"))
+	# 塔身阻挡区比节点原点大，包围半径至少要用塔身给的通行半径
+	var building_radius := 0.0
+	if target.has_method("get_approach_radius"):
+		building_radius = float(target.call("get_approach_radius"))
 	var ordered := false
 	for i in count:
-		var angle := start_angle + TAU * float(i) / float(count)
+		var angle := start_angle + step * float(i)
 		var radius: float = maxf(
 			float(attackers[i].get("attack_range")) - 10.0 + target_reach, 40.0)
+		radius = maxf(radius, building_radius)
 		if attackers[i].has_method("attack_surround"):
 			if attackers[i].attack_surround(target, angle, radius, true):
 				_mark_manual(attackers[i])
@@ -535,6 +556,9 @@ func _order_move(world_pos: Vector2) -> void:
 		var chosen: Vector2 = remaining[best_index]
 		u.move_to(chosen)
 		_mark_manual(u)
+		# 手动放置的单位到位后保持原地，尤其是矿工不要再自动跑去挖矿
+		if u.has_method("hold_position"):
+			u.hold_position()
 		if u.has_method("set_ai_destination"):
 			u.set_ai_destination(chosen)
 		remaining.remove_at(best_index)

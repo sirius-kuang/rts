@@ -18,13 +18,17 @@ signal changed(value: float, max_value: float)
 @export_group("颜色")
 @export var border_color := Color(0.10, 0.09, 0.08, 1.0)
 @export var empty_color := Color(0.24, 0.11, 0.11, 1.0)
-@export var high_color := Color(0.42, 0.85, 0.42, 1.0)
-@export var mid_color := Color(0.95, 0.80, 0.30, 1.0)
-@export var low_color := Color(0.90, 0.30, 0.30, 1.0)
+## 固定填充色：己方绿色、敌方红色；不随血量变化
+@export var fill_color := Color(0.42, 0.85, 0.42, 1.0):
+	set(v):
+		fill_color = v
+		queue_redraw()
 
 @export_group("行为")
 ## 满血时隐藏（RTS 常见做法：没掉血就不显示）
 @export var hide_when_full := false
+## 嵌套在另一个已经抵消相机缩放的血条下面时关掉，避免双重缩放
+@export var counter_scale := true
 
 @export var max_value := 100.0:
 	set(v):
@@ -62,6 +66,16 @@ func set_ratio(r: float) -> void:
 	value = max_value * clampf(r, 0.0, 1.0)
 
 
+## 按阵营设置固定颜色：0 己方绿，1 敌方红，其余中立灰
+func set_team_color(team_id: int) -> void:
+	if team_id == 0:
+		fill_color = Color(0.42, 0.85, 0.42, 1.0)
+	elif team_id == 1:
+		fill_color = Color(0.90, 0.30, 0.30, 1.0)
+	else:
+		fill_color = Color(0.72, 0.72, 0.72, 1.0)
+
+
 ## 当前比例 0~1
 func ratio() -> float:
 	return clampf(value / max_value, 0.0, 1.0)
@@ -71,6 +85,10 @@ func ratio() -> float:
 
 ## 抵消相机缩放，让血条在任何缩放下都是同样的屏幕大小
 func _sync_zoom_scale() -> void:
+	if not counter_scale:
+		if not scale.is_equal_approx(Vector2.ONE):
+			scale = Vector2.ONE
+		return
 	var cam := get_viewport().get_camera_2d()
 	if cam == null or cam.zoom.x <= 0.0:
 		return
@@ -98,12 +116,5 @@ func _draw() -> void:
 	var r: float = ratio()
 	if r <= 0.0:
 		return
-
-	# 血量越低颜色越红
-	var fill: Color = high_color
-	if r <= 0.25:
-		fill = low_color
-	elif r <= 0.6:
-		fill = mid_color
-
-	draw_rect(Rect2(left, 0.0, w * r, h), fill, true)
+	# 颜色只按阵营区分，不随血量变化
+	draw_rect(Rect2(left, 0.0, w * r, h), fill_color, true)
