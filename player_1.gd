@@ -157,6 +157,9 @@ var _surround_anchor := Vector2.ZERO
 ## 走向包围位却长时间没有靠近时，放弃绕圈直接压上去
 var _surround_best_dist := INF
 var _surround_stall := 0.0
+## 贴身压塔时原地顶墙的计时；顶太久就暂时改用 A* 绕行，避免卡在塔和地块之间
+var _press_stall := 0.0
+var _press_cooldown := 0.0
 var _attack_timer := 0.0
 var _attack_anim_left := 0.0
 var _chase_timer := 0.0
@@ -1140,6 +1143,8 @@ func _update_enter(delta: float) -> void:
 
 
 func _update_attack(delta: float) -> void:
+	if _press_cooldown > 0.0:
+		_press_cooldown -= delta
 	var target := _attack_target
 	if target == null or not is_instance_valid(target) or not target.is_inside_tree():
 		if _return_to_tower_if_ordered():
@@ -1235,7 +1240,7 @@ func _update_attack(delta: float) -> void:
 			return
 		# 近战拆塔：靠近后不再反复走 A*，直接朝自己的包围位/塔身走，避免来回晃
 		if is_building and projectile_scene == null \
-				and dist <= BUILDING_APPROACH_RANGE:
+				and dist <= BUILDING_APPROACH_RANGE and _press_cooldown <= 0.0:
 			var slot := _approach_point(target_pos)
 			var press_in := not _surrounding \
 				or global_position.distance_to(slot) <= SURROUND_SLOT_DIST \
@@ -1257,6 +1262,15 @@ func _update_attack(delta: float) -> void:
 						approach * _walk_speed, ACCEL * delta)
 					_face(to_target.x)
 					_play_run()
+					# 顶墙看门狗：原地顶了 1 秒就暂时放弃直线压塔，改用 A* 绕行
+					if global_position.distance_to(_last_pos) < 2.0:
+						_press_stall += delta
+						if _press_stall >= 1.0:
+							_press_stall = 0.0
+							_press_cooldown = 1.5
+					else:
+						_press_stall = 0.0
+					_last_pos = global_position
 					return
 			# 直线被墙/悬崖挡住：重新用 A* 绕到包围位
 			chase_goal = slot if _surrounding else target_pos
@@ -1677,11 +1691,20 @@ func _straight_reach_clear(dest: Vector2, stop_before := 0.0) -> bool:
 	if usable <= 1.0:
 		return true
 	var dir := delta / dist
+	var perp := Vector2(-dir.y, dir.x)
 	var steps := int(ceil(usable / 24.0))
 	for i in range(1, steps + 1):
-		var p := from + dir * (usable * float(i) / float(steps))
+		var t := float(i) / float(steps)
+		var p := from + dir * (usable * t)
 		if not pf.is_walkable_point(p):
 			return false
+		# 采样单位身体两侧，避免从塔和地块之间的窄缝里硬挤；
+		# 接近建筑时不再横向采样，免得把建筑自身的阻挡区当成墙
+		if usable * (1.0 - t) > 40.0:
+			for side in [-1.0, 1.0]:
+				for reach in [12.0, 22.0]:
+					if not pf.is_walkable_point(p + perp * reach * side):
+						return false
 	return true
 
 

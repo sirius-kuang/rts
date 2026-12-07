@@ -329,6 +329,7 @@ func _release_one(index: int) -> Node2D:
 	var unit := units[index]
 	units.remove_at(index)
 	if not is_instance_valid(unit):
+		_rebuild_icons()
 		return null
 
 	unit.global_position = get_entrance_position()
@@ -499,6 +500,13 @@ func _cancel_production() -> void:
 func _rebuild_icons() -> void:
 	if _icons == null:
 		return
+
+	# 驻军单位可能在别处被释放/销毁，先剔除失效引用，避免给图标赋已释放对象
+	var valid: Array[Node2D] = []
+	for unit in units:
+		if is_instance_valid(unit):
+			valid.append(unit)
+	units = valid
 
 	for c in _icons.get_children():
 		_icons.remove_child(c)

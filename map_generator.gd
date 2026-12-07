@@ -38,6 +38,8 @@ const BUSH_FRAME_COUNT := 8
 const BUSH_SCALE := 1.15
 const TARGET_RIVER_AREA := 560
 const MAX_RIVER_PATH_LEN := 300
+## 随机生成的密度基准：60x60。地图更大时各类数量按面积等比例放大
+const GEN_REFERENCE_AREA := 60 * 60
 const RIVER_PATH_SEPARATION := 7.0
 const RELAXED_RIVER_SEPARATION := 3.5
 const CASTLE_WATER_RADIUS := 6.0
@@ -104,6 +106,8 @@ const WATER_STONE_MAX := 18
 @export var generate_on_start := true
 ## 烘焙地图时导出的导航数据（JSON），换机器后寻路仍然可用
 @export_file("*.json") var baked_nav_path := ""
+## 主菜单背景等纯展示用途：不生成城堡、中立塔和地形碰撞
+@export var decor_only := false
 
 var plateaus_made := 0
 var ramps_made := 0
@@ -155,6 +159,14 @@ var _shore_source := -1
 var _stair_mask_image: Image
 var _baked_nav := {}
 var _rng := RandomNumberGenerator.new()
+var _area_scale := 1.0
+var _linear_scale := 1.0
+var _target_river_area := TARGET_RIVER_AREA
+var _max_river_path_len := MAX_RIVER_PATH_LEN
+var _max_river_candidate_len := 500
+var _river_short_path := 150
+var _river_full_area := 950
+var _river_avoid_water := false
 
 ## 楼梯蒙版导出的 PNG；由 tools/bake_map.tscn 首次烘焙时生成，之后直接复用
 const STAIR_MASK_TEXTURE_PATH := "res://graphics/Tileset/tilemap_stair_mask.png"
@@ -186,12 +198,26 @@ func _rebuild_baked() -> void:
 	_generate()
 
 
+## 数量按地图面积相对 60x60 基准放大；at_least=0 时允许缩到 0
+func _scaled_count(n: int, at_least := 1) -> int:
+	return maxi(at_least, roundi(float(n) * _area_scale))
+
+
 func _generate() -> void:
+	var started := Time.get_ticks_msec()
 	if rng_seed == 0:
 		_rng.randomize()
 	else:
 		_rng.seed = rng_seed
-	print("MapGenerator: seed=", _rng.seed, " size=", map_width, "x", map_height)
+	_area_scale = float(map_width * map_height) / float(GEN_REFERENCE_AREA)
+	_linear_scale = sqrt(_area_scale)
+	_target_river_area = int(round(TARGET_RIVER_AREA * _area_scale))
+	_max_river_path_len = int(round(MAX_RIVER_PATH_LEN * _linear_scale))
+	_max_river_candidate_len = int(round(500.0 * _linear_scale))
+	_river_short_path = int(round(150.0 * _linear_scale))
+	_river_full_area = int(round(950.0 * _area_scale))
+	print("MapGenerator: seed=", _rng.seed, " size=", map_width, "x", map_height,
+		" scale=", _area_scale)
 
 	_init_cells()
 
@@ -211,18 +237,21 @@ func _generate() -> void:
 	_place_water_stones()
 	_place_gold_mines(left, right)
 	_place_bushes(left, right)
-	_place_neutral_towers(left, right)
+	if not decor_only:
+		_place_neutral_towers(left, right)
 
 	# 所有楼梯都放完后统一重算高台顶部草块纹理
 	_refresh_plateau_top_tiles()
 	_refresh_stair_backgrounds()
 	_build_occluder_g()
 	_paint()
-	_place_castles(left, right)
-	_build_collision()
+	if not decor_only:
+		_place_castles(left, right)
+		_build_collision()
 	print("MapGenerator: plateaus=", plateaus_made, " ramps=", ramps_made,
 		" carved=", carved_passages, " wall_cells=", _wall_tiles.size(),
-		" gold_mines=", _mine_cells.size(), " neutral_towers=", _neutral_tower_cells.size())
+		" gold_mines=", _mine_cells.size(), " neutral_towers=", _neutral_tower_cells.size(),
+		" ms=", Time.get_ticks_msec() - started)
 
 
 # ---------- 烘焙数据 ----------
@@ -425,9 +454,13 @@ func _place_plateaus(left: Vector2i, right: Vector2i) -> void:
 	var left_zone := _castle_zone(left)
 	var right_zone := _castle_zone(right)
 	# 先按种子决定这局的高台类型和数量，再按计划逐个生成
-	var tiny_count := _rng.randi_range(TINY_PLATEAU_MIN, TINY_PLATEAU_MAX)
-	var elongated_count := _rng.randi_range(ELONGATED_PLATEAU_MIN, ELONGATED_PLATEAU_MAX)
-	var normal_count := _rng.randi_range(NORMAL_PLATEAU_MIN, NORMAL_PLATEAU_MAX)
+	# 高台数量减半：基础数量乘 0.5 后再按地图面积缩放
+	var tiny_count := maxi(1, roundi(
+		_rng.randi_range(TINY_PLATEAU_MIN, TINY_PLATEAU_MAX) * 0.5 * _area_scale))
+	var elongated_count := maxi(1, roundi(
+		_rng.randi_range(ELONGATED_PLATEAU_MIN, ELONGATED_PLATEAU_MAX) * 0.5 * _area_scale))
+	var normal_count := maxi(1, roundi(
+		_rng.randi_range(NORMAL_PLATEAU_MIN, NORMAL_PLATEAU_MAX) * 0.5 * _area_scale))
 	var plans: Array[String] = []
 	for i in normal_count:
 		plans.append("normal")
@@ -601,6 +634,9 @@ func _make_top_shape(top: Rect2i, south_y: int) -> Dictionary:
 		for x in range(maxi(0, top.position.x), mini(map_width, top.end.x)):
 			shape[Vector2i(x, y)] = true
 
+	# 四角先按椭圆挖除，角部侵蚀更重，轮廓更接近圆形而不是矩形
+	_carve_corner_rounding(shape, top)
+
 	# 边缘格按概率侵蚀，并向内逐格延伸：每进一格概率减 10%，直到 0；
 	# 只有外侧相邻格已被侵蚀，内侧格才会判定（侵蚀前沿连续）
 	for x in range(top.position.x, top.end.x):
@@ -643,6 +679,35 @@ func _make_top_shape(top: Rect2i, south_y: int) -> Dictionary:
 		var cy := clampi(top.position.y + int(top.size.y * 0.5), 0, maxi(0, max_cy))
 		shape[Vector2i(cx, cy)] = true
 	return shape
+
+
+## 四个角各挖掉一块带抖动的椭圆，角部进深明显大于边，避免高台都像矩形
+func _carve_corner_rounding(shape: Dictionary, top: Rect2i) -> void:
+	var w := top.size.x
+	var h := top.size.y
+	if w < 4 or h < 4:
+		return
+	var base := minf(float(w), float(h)) * _rng.randf_range(0.25, 0.4)
+	for cx_i in 2:
+		for cy_i in 2:
+			var cx := top.position.x + (w - 1) * cx_i
+			var cy := top.position.y + (h - 1) * cy_i
+			var rx := minf(base * _rng.randf_range(0.9, 1.25), float(w) * 0.44)
+			var ry := minf(base * _rng.randf_range(0.9, 1.25), float(h) * 0.44)
+			var phase := _rng.randf_range(0.0, TAU)
+			var dir_x := 1 if cx_i == 0 else -1
+			var dir_y := 1 if cy_i == 0 else -1
+			var bound := int(ceil(maxf(rx, ry)))
+			for dx in range(bound + 1):
+				for dy in range(bound + 1):
+					var nx := float(dx) / maxf(rx, 0.001)
+					var ny := float(dy) / maxf(ry, 0.001)
+					var ang := atan2(ny, nx)
+					var wobble := 1.0 + 0.12 * sin(ang * 3.0 + phase) \
+						+ 0.06 * sin(ang * 5.0 + phase * 1.7)
+					if nx * nx + ny * ny > wobble * wobble:
+						continue
+					shape.erase(Vector2i(cx + dir_x * dx, cy + dir_y * dy))
 
 
 ## 从边缘格开始向内侵蚀：起始格按 base_chance，内侧每格概率减 0.1，直到 0。
@@ -1257,13 +1322,13 @@ func _find_rock_center(zones: Array, protected: Dictionary) -> Vector2i:
 func _place_stones(left: Vector2i, right: Vector2i) -> void:
 	var zones := [_castle_zone(left), _castle_zone(right)]
 	var protected := _stair_protected_cells()
-	var target := _rng.randi_range(18, 28)
+	var target := _scaled_count(_rng.randi_range(18, 28))
 	var neighbors := [
 		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 		Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1),
 	]
 	var group_guard := 0
-	while _stone_cells.size() < target and group_guard < 200:
+	while _stone_cells.size() < target and group_guard < _scaled_count(200):
 		group_guard += 1
 		var center := _find_rock_center(zones, protected)
 		if center.x < 0:
@@ -1433,7 +1498,7 @@ func _place_water_stones() -> void:
 	_place_river_stone_bar()
 	# 水中石头数量随水域面积增减
 	var target := clampi(int(_water_cells.size() / WATER_STONE_AREA_PER_STONE),
-		WATER_STONE_MIN, WATER_STONE_MAX)
+		WATER_STONE_MIN, _scaled_count(WATER_STONE_MAX))
 	var keys := _water_cells.keys()
 	var placed := 0
 	var tries := 0
@@ -1563,8 +1628,10 @@ func _sort_cells_by_y(a: Vector2i, b: Vector2i) -> bool:
 func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 	var zones := [_castle_zone(left), _castle_zone(right)]
 	var protected := _stair_protected_cells()
-	var pair_count := maxi(1, gold_cluster_count / 2)
+	var total := _scaled_count(gold_cluster_count)
+	var pair_count := maxi(1, total / 2)
 	var mid_x := int(map_width / 2)
+	var max_offset := maxi(8, roundi(24.0 * _linear_scale))
 	var pile_centers: Array[Vector2i] = []
 	# 每侧半场纵向分成若干带，一对矿各占一条带，保证从北到南铺开而不是挤在城堡附近
 	var band_height := maxf(2.0, float(map_height - 12) / float(pair_count))
@@ -1573,9 +1640,9 @@ func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 		var y_max := mini(6 + int(round(band_height * (pair_index + 1))) - 1, map_height - 7)
 		var placed_pair := false
 		for _attempt in 60:
-			var left_cell := Vector2i(left.x + _rng.randi_range(7, 24),
+			var left_cell := Vector2i(left.x + _rng.randi_range(7, max_offset),
 				_rng.randi_range(y_min, maxi(y_min, y_max)))
-			var right_cell := Vector2i(right.x - _rng.randi_range(7, 24),
+			var right_cell := Vector2i(right.x - _rng.randi_range(7, max_offset),
 				_rng.randi_range(y_min, maxi(y_min, y_max)))
 			# 矿必须留在各自半场，别越过中线
 			if left_cell.x >= mid_x - 1 or right_cell.x <= mid_x:
@@ -1598,7 +1665,7 @@ func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 				_add_gold_pile_center(fallback_right, pile_centers)
 
 	# 奇数总数时多出一座放在玩家半场，让玩家略微占优
-	if gold_cluster_count % 2 == 1:
+	if total % 2 == 1:
 		var bonus := _find_gold_center(zones, protected, 3, mid_x - 2)
 		if bonus.x >= 0:
 			_add_gold_pile_center(bonus, pile_centers)
@@ -1607,7 +1674,7 @@ func _place_gold_mines(left: Vector2i, right: Vector2i) -> void:
 	var start := left + Vector2i(0, 2)
 	var goal := right + Vector2i(0, 2)
 	_prune_unreachable_mines(start)
-	var missing := gold_cluster_count - _mine_cells.size()
+	var missing := total - _mine_cells.size()
 	if missing > 0:
 		_top_up_reachable_mines(start, zones, protected, pile_centers, missing)
 
@@ -1821,7 +1888,8 @@ func _find_bush_center(zones: Array, protected: Dictionary) -> Vector2i:
 func _place_bushes(left: Vector2i, right: Vector2i) -> void:
 	var zones := [_castle_zone(left), _castle_zone(right)]
 	var protected := _stair_protected_cells()
-	var patch_count := _rng.randi_range(4, 6)
+	# 草的生成量翻倍
+	var patch_count := _scaled_count(_rng.randi_range(4, 6) * 2)
 	for _p in patch_count:
 		var center := _find_bush_center(zones, protected)
 		if center.x < 0:
@@ -1832,7 +1900,7 @@ func _place_bushes(left: Vector2i, right: Vector2i) -> void:
 		_add_bush_patch(center, rx, ry, theta, _rng.randf() < 0.5, zones, protected)
 
 	# 1~2 条穿过相邻高台之间的弯曲草带，像河流一样隔开区域
-	var belts := _rng.randi_range(1, 2)
+	var belts := _scaled_count(_rng.randi_range(1, 2))
 	for _b in belts:
 		var belt := _find_bush_belt()
 		if belt.is_empty():
@@ -2020,17 +2088,28 @@ func _place_water(left: Vector2i, right: Vector2i) -> void:
 	var zones: Array = []
 	_build_castle_water_block([left, right])
 	var protected := _stair_protected_cells()
-	var lake_count := _rng.randi_range(0, 2)
+	# 湖数量适度增加、单体保持小而分散
+	var lake_count := maxi(1, roundi(_rng.randi_range(1, 3) * _linear_scale))
 	for i in lake_count:
 		_grow_lake(zones, protected)
-	if _rng.randf() < 0.5:
+	# 全图只保留一条河，不再有河流交叉
+	var rivers_made := 0
+	_river_avoid_water = true
+	_target_river_area = int(round(TARGET_RIVER_AREA * _area_scale))
+	var before := _water_cells.size()
+	_place_river(zones, protected)
+	# 避让模式更难找到路径；失败时再试一次，尽量保证有一条河
+	if _water_cells.size() == before:
 		_place_river(zones, protected)
+	if _water_cells.size() > before:
+		rivers_made += 1
+	_river_avoid_water = false
 	print("MapGenerator: water=", _water_cells.size(), " lakes=", _lake_groups.size(),
-		" river=", _river_area, " path=", _river_path_len,
+		" rivers=", rivers_made, " river=", _river_area, " path=", _river_path_len,
 		" cl=", _river_clearance, " raw=", _river_fill_area)
 
 
-## 随机向四周长出不规则湖面，面积 100~400 格
+## 随机向四周长出不规则湖面，面积 60~180 格
 func _grow_lake(zones: Array, protected: Dictionary) -> void:
 	for attempt in 80:
 		var seed := Vector2i(
@@ -2038,7 +2117,8 @@ func _grow_lake(zones: Array, protected: Dictionary) -> void:
 			_rng.randi_range(3, map_height - 4))
 		if not _water_can_be(seed, zones, protected, true):
 			continue
-		var target := _rng.randi_range(100, 400)
+		# 湖泊数量随地图边长增加，单个湖泊保持小而分散
+		var target := _rng.randi_range(60, 180)
 		var cells := {seed: true}
 		var frontier: Array[Vector2i] = []
 		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -2058,7 +2138,7 @@ func _grow_lake(zones: Array, protected: Dictionary) -> void:
 				var n: Vector2i = cell + step
 				if not cells.has(n):
 					frontier.append(n)
-		if cells.size() >= 100:
+		if cells.size() >= mini(100, target):
 			var group_cells: Array[Vector2i] = []
 			for c in cells:
 				_water_cells[c] = true
@@ -2232,6 +2312,18 @@ func _find_lake_river_path(lake_cells: Array, clearance: int, zones: Array, \
 	return _bfs_river_path(sources, goals, clearance, zones, protected, true, axis)
 
 
+## 河水填充格：避让模式下不能与已有水域相邻，保证多条河互不相交
+func _river_fill_ok(cell: Vector2i, zones: Array, protected: Dictionary) -> bool:
+	if not _water_can_be(cell, zones, protected, true):
+		return false
+	if _river_avoid_water:
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				if _water_cells.has(cell + Vector2i(dx, dy)):
+					return false
+	return true
+
+
 func _river_fill_cells(path: Array, clearance: int, zones: Array,
 		protected: Dictionary) -> Dictionary:
 	var fills := {}
@@ -2247,7 +2339,7 @@ func _river_fill_cells(path: Array, clearance: int, zones: Array,
 					continue
 				if _water_cells.has(n):
 					continue
-				if _water_can_be(n, zones, protected, true):
+				if _river_fill_ok(n, zones, protected):
 					fills[n] = true
 	return fills
 
@@ -2595,7 +2687,7 @@ func _find_dfs_lake_path(lake_cells: Array, clearance: int, zones: Array,
 
 
 func _river_growth_ok(cell: Vector2i, zones: Array, protected: Dictionary) -> bool:
-	return _water_can_be(cell, zones, protected, true)
+	return _river_fill_ok(cell, zones, protected)
 
 
 func _river_path_band(path: Array, radius: int) -> Dictionary:
@@ -2711,7 +2803,7 @@ func _filter_river_entries(entries: Array, min_sep: float) -> Array:
 	var out: Array = []
 	for entry in entries:
 		var path := _erase_path_loops(entry["path"])
-		if path.size() < 20 or path.size() > MAX_RIVER_PATH_LEN:
+		if path.size() < 20 or path.size() > _max_river_path_len:
 			continue
 		if not _path_self_clear(path, min_sep):
 			continue
@@ -2736,10 +2828,10 @@ func _try_commit_raw_river(entries: Array, zones: Array, protected: Dictionary,
 		var best_fills := {}
 		for entry in entries:
 			var path: Array = entry["path"]
-			if path.size() < 60 or path.size() > MAX_RIVER_PATH_LEN:
+			if path.size() < 60 or path.size() > _max_river_path_len:
 				continue
 			var fills := _river_fill_cells(path, radius, zones, protected)
-			if fills.size() < TARGET_RIVER_AREA:
+			if fills.size() < _target_river_area:
 				continue
 			if not _river_path_raw_ok(fills, path.size(), radius):
 				continue
@@ -3052,7 +3144,7 @@ func _river_fill_variable(path: Array[Vector2i], widths: PackedFloat32Array,
 					continue
 				if _water_cells.has(n):
 					continue
-				if _water_can_be(n, zones, protected, true):
+				if _river_fill_ok(n, zones, protected):
 					fills[n] = true
 	return fills
 
@@ -3062,6 +3154,11 @@ func _river_line_ok(path: Array[Vector2i], allow_lakes: bool) -> bool:
 		if _castle_water_cells.has(c):
 			return false
 		if _is_dry_grass(c):
+			if _river_avoid_water:
+				for dx in range(-1, 2):
+					for dy in range(-1, 2):
+						if _water_cells.has(c + Vector2i(dx, dy)):
+							return false
 			continue
 		if allow_lakes and _water_cells.has(c):
 			continue
@@ -3087,25 +3184,28 @@ func _find_irregular_river_candidate(zones: Array,
 		var path := _build_meander_river_path(start_cell, end_cell, margin)
 		var straight := Vector2(start_cell).distance_to(Vector2(end_cell))
 		if path.size() < 100 or path.size() < int(straight * 1.25) \
-				or path.size() > 500:
+				or path.size() > _max_river_candidate_len:
 			continue
-		var allow_lakes := attempt >= 160
+		var allow_lakes := not _river_avoid_water and attempt >= 160
 		if not _river_line_ok(path, allow_lakes):
 			continue
 		var widths := _make_river_width_profile(path.size())
 		var fills := _river_fill_variable(path, widths, zones, protected)
-		if fills.size() < TARGET_RIVER_AREA:
+		if fills.size() < _target_river_area:
 			continue
 		var ratio := float(fills.size()) / float(maxi(path.size(), 1))
 		var score := absf(ratio - 4.8)
+		# 水域面积别超过单条河的目标太多
+		score += absf(float(fills.size() - _target_river_area)) \
+			/ float(maxi(_target_river_area, 1)) * 1.5
 		score += _river_symmetry_penalty(fills, start_cell, end_cell)
 		# 对穿整张图的河最容易形成中轴对称的“水墙”，轻微降权
 		if (start_edge + 2) % 4 == end_edge:
 			score += 1.5
-		if path.size() < 150:
-			score += float(150 - path.size()) / 40.0
-		if fills.size() > 950:
-			score += float(fills.size() - 950) / 400.0
+		if path.size() < _river_short_path:
+			score += float(_river_short_path - path.size()) / 40.0
+		if fills.size() > _river_full_area:
+			score += float(fills.size() - _river_full_area) / 400.0
 		if var_fills.is_empty() or score < var_score \
 				or (absf(score - var_score) < 0.01 and path.size() > var_path.size()):
 			var_fills = fills
@@ -3129,13 +3229,13 @@ func _find_irregular_river_candidate(zones: Array,
 			if Vector2(start_cell).distance_to(Vector2(end_cell)) < min_span:
 				continue
 			var path := _build_meander_river_path(start_cell, end_cell, margin)
-			if path.size() < 60 or path.size() > 500:
+			if path.size() < 60 or path.size() > _max_river_candidate_len:
 				continue
-			var allow_lakes := attempt >= 90
+			var allow_lakes := not _river_avoid_water and attempt >= 90
 			if not _river_line_ok(path, allow_lakes):
 				continue
 			var fills := _river_fill_cells(path, radius, zones, protected)
-			if fills.size() < TARGET_RIVER_AREA:
+			if fills.size() < _target_river_area:
 				continue
 			if best_fills.is_empty() or fills.size() < best_fills.size():
 				best_fills = fills
@@ -3158,7 +3258,7 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 		_commit_river_path(line["fills"], line_path, int(line["radius"]),
 			int(line["raw"]))
 		return
-	var use_lake := not _lake_groups.is_empty() and _rng.randf() < 0.5
+	var use_lake := not _river_avoid_water and not _lake_groups.is_empty() and _rng.randf() < 0.5
 	var lake_cells: Array = []
 	if use_lake:
 		lake_cells = _lake_groups[_rng.randi_range(0, _lake_groups.size() - 1)]
@@ -3174,6 +3274,8 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 			if not lake_short.is_empty():
 				entries.append({"path": lake_short, "cl": cl})
 		for allow_raw in [false, true]:
+			if allow_raw and _river_avoid_water:
+				continue
 			var allow_water: bool = allow_raw
 			for vert_raw in [true, false]:
 				var vertical: bool = vert_raw
@@ -3205,6 +3307,8 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 			if not lake_path.is_empty():
 				dfs_entries.append({"path": lake_path, "cl": cl})
 		for allow_raw in [false, true]:
+			if allow_raw and _river_avoid_water:
+				continue
 			var allow_water: bool = allow_raw
 			for vert_raw in [true, false]:
 				var vertical: bool = vert_raw
@@ -3240,7 +3344,7 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 		var fills := _river_fill_cells(path, 1, zones, protected)
 		if fills.is_empty():
 			continue
-		var grown := _grow_river_along_path(fills, path, TARGET_RIVER_AREA,
+		var grown := _grow_river_along_path(fills, path, _target_river_area,
 			zones, protected)
 		checked += 1
 		var better := best_fills.is_empty()
@@ -3255,7 +3359,7 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 			best_path = path
 			best_raw = fills.size()
 			best_len = path.size()
-		if grown.size() >= TARGET_RIVER_AREA:
+		if grown.size() >= _target_river_area:
 			_commit_river_path(grown, path, 1, fills.size())
 			return
 	if not best_fills.is_empty():
@@ -3492,13 +3596,15 @@ func _can_place_neutral_tower(cell: Vector2i, zones: Array, protected: Dictionar
 
 ## 在双方城堡之间的开阔地上分散放几座中立塔
 func _place_neutral_towers(left: Vector2i, right: Vector2i) -> void:
-	if neutral_tower_count <= 0:
+	var count := _scaled_count(neutral_tower_count, 0)
+	if count <= 0:
 		return
 	var zones := [_castle_zone(left), _castle_zone(right)]
 	var protected := _stair_protected_cells()
 	var mid_x := int(map_width / 2)
-	var span := maxi(1, neutral_tower_count)
-	for i in neutral_tower_count:
+	var spread := maxi(1, roundi(16.0 * _linear_scale))
+	var span := maxi(1, count)
+	for i in count:
 		var y_min := 7 + int(float(map_height - 14) * float(i) / float(span))
 		var y_max := 7 + int(float(map_height - 14) * float(i + 1) / float(span)) - 1
 		y_max = maxi(y_max, y_min)
@@ -3506,7 +3612,7 @@ func _place_neutral_towers(left: Vector2i, right: Vector2i) -> void:
 		# 先在自己的纵向分段里找，找不到再在中间区域兜底
 		for _attempt in 120:
 			var candidate := Vector2i(
-				_rng.randi_range(mid_x - 16, mid_x + 16),
+				_rng.randi_range(mid_x - spread, mid_x + spread),
 				_rng.randi_range(y_min, mini(y_max, map_height - 8)))
 			if _can_place_neutral_tower(candidate, zones, protected, left, right):
 				cell = candidate

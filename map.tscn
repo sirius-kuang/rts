@@ -17,6 +17,8 @@ script = ExtResource("1_p5pve")
 
 [node name="MapGenerator" type="Node" parent="." unique_id=251376042]
 script = ExtResource("12_mapgen")
+map_width = 120
+map_height = 120
 
 [node name="PathFinder" type="Node" parent="." unique_id=144440173]
 script = ExtResource("10_pathfinder")

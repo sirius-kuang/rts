@@ -9,6 +9,8 @@ const DYNAMIC_BLOCK_RADIUS := 52.0
 const PATH_CLEARANCE := 34.0
 ## 水面在寻路里的额外代价，避免单位无谓地涉水
 const WATER_WEIGHT_SCALE := 2.0
+## 紧贴墙/悬崖/建筑的格子加一点代价，让 A* 默认走开阔地，减少擦墙卡住
+const NEAR_OBSTACLE_WEIGHT := 1.6
 ## 拉直路径时单段最长距离。超长线段要做大量采样，多单位同时下令时很卡；
 ## 留几个直线路点对行走没有明显影响
 const MAX_PULL_DIST := 500.0
@@ -209,8 +211,8 @@ func _build() -> void:
 		var id := _astar.get_available_point_id()
 		_astar.add_point(id, _cell_world(cell))
 		_id_by_cell[cell] = id
-		if _water_cells.has(cell):
-			_astar.set_point_weight_scale(id, WATER_WEIGHT_SCALE)
+
+	_apply_clearance_weights()
 
 	# 同层相邻才连通；高台和地面之间只走下面的楼梯斜线
 	var offsets := [Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(-1, 1)]
@@ -259,6 +261,8 @@ func _find_ground(n: Node) -> TileMapLayer:
 func _blocked_cells(used: Array) -> Dictionary:
 	var blocked := {}
 	_blocked_rects.clear()
+	var tile := Vector2(_ground.tile_set.tile_size)
+	var half := tile * 0.5
 	for tower in get_tree().get_nodes_in_group("blocking_building"):
 		if not (tower is Node2D):
 			continue
@@ -267,10 +271,46 @@ func _blocked_cells(used: Array) -> Dictionary:
 			continue
 		rect = rect.grow(UNIT_CLEARANCE)
 		_blocked_rects.append(rect)
+		# 只要格子的方形与建筑膨胀区有任何重叠就封掉，
+		# 避免 A* 从“格心在膨胀区外、但身子放不下”的缝隙里穿过去
 		for cell in used:
-			if rect.has_point(_cell_world(cell)):
+			if blocked.has(cell):
+				continue
+			var center := _cell_world(cell)
+			if rect.intersects(Rect2(center - half, tile)):
 				blocked[cell] = true
 	return blocked
+
+
+## 给紧邻障碍的走格加权重：A* 会更愿意绕到开阔地，而不是贴着墙边走
+func _apply_clearance_weights() -> void:
+	var dirs8 := [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+	]
+	var dirs4 := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for cell in _id_by_cell:
+		var near := false
+		for d in dirs8:
+			if not _id_by_cell.has(cell + d):
+				near = true
+				break
+		# 高低台边缘对地面单位来说也算墙，但楼梯口不算
+		if not near:
+			for d in dirs4:
+				var n: Vector2i = cell + d
+				if not _id_by_cell.has(n):
+					continue
+				if _is_high(n) == _is_high(cell):
+					continue
+				if _stair_cells.has(cell) or _stair_cells.has(n):
+					continue
+				near = true
+				break
+		var weight := NEAR_OBSTACLE_WEIGHT if near else 1.0
+		if _water_cells.has(cell):
+			weight *= WATER_WEIGHT_SCALE
+		_astar.set_point_weight_scale(_id_by_cell[cell], weight)
 
 
 func _tower_rect(tower: Node2D) -> Rect2:

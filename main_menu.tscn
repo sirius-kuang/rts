@@ -1,0 +1,192 @@
+[gd_scene load_steps=15 format=3]
+
+[ext_resource type="Script" path="res://main_menu.gd" id="1_menu"]
+[ext_resource type="Script" path="res://map_generator.gd" id="2_mapgen"]
+[ext_resource type="TileSet" path="res://graphics/Tileset/map_tileset.tres" id="3_tileset"]
+[ext_resource type="Script" path="res://menu_camera.gd" id="4_camera"]
+[ext_resource type="Texture2D" path="res://graphics/ui/menu_board.png" id="5_board"]
+[ext_resource type="Texture2D" path="res://graphics/ui/menu_ribbon_yellow.png" id="6_ribbon_y"]
+[ext_resource type="Texture2D" path="res://graphics/ui/menu_ribbon_red.png" id="7_ribbon_r"]
+[ext_resource type="Texture2D" path="res://graphics/ui/menu_ribbon_black.png" id="8_ribbon_k"]
+
+[sub_resource type="StyleBoxTexture" id="board_style"]
+texture = ExtResource("5_board")
+texture_margin_left = 100.0
+texture_margin_top = 68.0
+texture_margin_right = 84.0
+texture_margin_bottom = 111.0
+content_margin_left = 120.0
+content_margin_top = 72.0
+content_margin_right = 104.0
+content_margin_bottom = 76.0
+
+[sub_resource type="StyleBoxTexture" id="btn_normal"]
+texture = ExtResource("6_ribbon_y")
+texture_margin_left = 98.0
+texture_margin_right = 97.0
+axis_stretch_horizontal = 2
+content_margin_left = 32.0
+content_margin_top = 0.0
+content_margin_right = 32.0
+content_margin_bottom = 12.0
+
+[sub_resource type="StyleBoxTexture" id="btn_hover"]
+texture = ExtResource("7_ribbon_r")
+texture_margin_left = 98.0
+texture_margin_right = 97.0
+axis_stretch_horizontal = 2
+content_margin_left = 32.0
+content_margin_top = 0.0
+content_margin_right = 32.0
+content_margin_bottom = 12.0
+
+[sub_resource type="StyleBoxTexture" id="btn_pressed"]
+texture = ExtResource("8_ribbon_k")
+texture_margin_left = 98.0
+texture_margin_right = 97.0
+axis_stretch_horizontal = 2
+content_margin_left = 32.0
+content_margin_top = 0.0
+content_margin_right = 32.0
+content_margin_bottom = 12.0
+
+[sub_resource type="StyleBoxEmpty" id="focus_empty"]
+
+[node name="MainMenu" type="Node2D"]
+y_sort_enabled = true
+script = ExtResource("1_menu")
+
+[node name="ground" type="TileMapLayer" parent="."]
+z_index = -1
+tile_set = ExtResource("3_tileset")
+
+[node name="MapGenerator" type="Node" parent="."]
+script = ExtResource("2_mapgen")
+map_width = 96
+map_height = 96
+gold_cluster_count = 14
+neutral_tower_count = 0
+decor_only = true
+
+[node name="MenuCamera" type="Camera2D" parent="." node_paths=PackedStringArray("map_layer")]
+script = ExtResource("4_camera")
+map_layer = NodePath("../ground")
+view_zoom = 0.55
+drift_speed = 150.0
+
+[node name="UI" type="CanvasLayer" parent="."]
+layer = 10
+
+[node name="Root" type="Control" parent="UI"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Dim" type="ColorRect" parent="UI/Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0, 0, 0, 0.28)
+
+[node name="Center" type="CenterContainer" parent="UI/Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Panel" type="PanelContainer" parent="UI/Root/Center"]
+custom_minimum_size = Vector2(820, 620)
+layout_mode = 2
+theme_override_styles/panel = SubResource("board_style")
+
+[node name="VBox" type="VBoxContainer" parent="UI/Root/Center/Panel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="TitleRibbon" type="NinePatchRect" parent="UI/Root/Center/Panel/VBox"]
+custom_minimum_size = Vector2(0, 108)
+layout_mode = 2
+texture = ExtResource("8_ribbon_k")
+texture_filter = 1
+patch_margin_left = 98
+patch_margin_right = 97
+axis_stretch_horizontal = 2
+mouse_filter = 2
+
+[node name="Title" type="Label" parent="UI/Root/Center/Panel/VBox/TitleRibbon"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.84, 0.36, 1)
+theme_override_colors/font_outline_color = Color(0.1, 0.06, 0.02, 1)
+theme_override_constants/outline_size = 10
+theme_override_font_sizes/font_size = 62
+text = "TINY RTS"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Subtitle" type="Label" parent="UI/Root/Center/Panel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.36, 0.28, 0.16, 1)
+theme_override_font_sizes/font_size = 20
+text = "选择一个模式开始"
+horizontal_alignment = 1
+
+[node name="Campaign" type="Button" parent="UI/Root/Center/Panel/VBox"]
+custom_minimum_size = Vector2(0, 108)
+layout_mode = 2
+texture_filter = 1
+theme_override_colors/font_color = Color(0.24, 0.16, 0.06, 1)
+theme_override_colors/font_hover_color = Color(1, 0.94, 0.8, 1)
+theme_override_colors/font_pressed_color = Color(1, 0.84, 0.36, 1)
+theme_override_font_sizes/font_size = 34
+theme_override_styles/focus = SubResource("focus_empty")
+theme_override_styles/normal = SubResource("btn_normal")
+theme_override_styles/hover = SubResource("btn_hover")
+theme_override_styles/pressed = SubResource("btn_pressed")
+text = "战役模式"
+
+[node name="Free" type="Button" parent="UI/Root/Center/Panel/VBox"]
+custom_minimum_size = Vector2(0, 108)
+layout_mode = 2
+texture_filter = 1
+theme_override_colors/font_color = Color(0.24, 0.16, 0.06, 1)
+theme_override_colors/font_hover_color = Color(1, 0.94, 0.8, 1)
+theme_override_colors/font_pressed_color = Color(1, 0.84, 0.36, 1)
+theme_override_font_sizes/font_size = 34
+theme_override_styles/focus = SubResource("focus_empty")
+theme_override_styles/normal = SubResource("btn_normal")
+theme_override_styles/hover = SubResource("btn_hover")
+theme_override_styles/pressed = SubResource("btn_pressed")
+text = "自由模式"
+
+[node name="Status" type="Label" parent="UI/Root/Center/Panel/VBox"]
+visible = false
+custom_minimum_size = Vector2(0, 24)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.16, 0.08, 1)
+theme_override_font_sizes/font_size = 16
+autowrap_mode = 3
+horizontal_alignment = 1
+
+[node name="Hint" type="Label" parent="UI/Root/Center/Panel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.45, 0.37, 0.24, 1)
+theme_override_font_sizes/font_size = 16
+text = "自由模式：每局随机生成地图 · 战役模式：加载固定地图"
+horizontal_alignment = 1
