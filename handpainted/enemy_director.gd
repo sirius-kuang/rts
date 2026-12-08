@@ -4,6 +4,8 @@ extends Node
 ##   玩家占领一座小塔：激活离它最近的休眠塔
 ##   主塔被打：全部激活（永久）
 
+const GoldMine = preload("res://handpainted/gold_mine.gd")
+
 const MODE_DORMANT := 0
 const MODE_GARRISON := 1
 const MODE_RAIDER := 2
@@ -87,22 +89,28 @@ func on_tower_captured(tower: Node2D) -> void:
 		best.set_mode(MODE_RAIDER)
 
 
-## 玩家偷挖受保护的矿：激活离该点最近的休眠塔
+## 玩家偷挖受保护的矿：只惊动管这座矿的那座塔。
+## 必须按"离矿最近的塔"判断，而不是"离矿最近的休眠塔"：
+## 玩家在自家门口挖矿时，最近的塔往往正在突袭；若这时去挑一座
+## 远处的休眠塔叫醒，就会跳过顺序激活，把地图另一头的塔提前拉进战斗。
 func activate_nearest(pos: Vector2) -> void:
-	var best = null
-	var best_dist := INF
+	var nearest = null
+	var nearest_dist := INF
 	var nodes: Array = get_tree().get_nodes_in_group("enemy_tower")
 	for t in nodes:
-		if not is_instance_valid(t):
+		if not is_instance_valid(t) or not (t is Node2D):
 			continue
-		if int(t.mode) != MODE_DORMANT:
-			continue
-		var d: float = t.global_position.distance_to(pos)
-		if d < best_dist:
-			best_dist = d
-			best = t
-	if best != null:
-		best.set_mode(MODE_RAIDER)
+		var d: float = (t as Node2D).global_position.distance_to(pos)
+		if d < nearest_dist:
+			nearest_dist = d
+			nearest = t
+	# 离最近的塔都超出它的警戒范围，说明这矿不归任何塔管
+	if nearest == null or nearest_dist > GoldMine.GUARD_RADIUS:
+		return
+	# 最近的塔已经在出兵或驻守了，不需要再惊醒别的塔
+	if int(nearest.mode) != MODE_DORMANT:
+		return
+	nearest.set_mode(MODE_RAIDER)
 
 
 ## 主塔加入战斗：出兵速度是小塔的 1.5 倍
