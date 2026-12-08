@@ -67,8 +67,10 @@ const FINISH_RANGE := 320.0
 const FINISH_SWITCH_DIST := 180.0
 ## 选攻击目标时血量的权重：越残血越优先，但最多相当于拉近这么多距离
 const TARGET_HP_WEIGHT := 120.0
-## 追击逃跑目标时，对方当前血量不超过自己血量的 150% 才继续追
+## 追击逃跑目标时，附近敌方总血量不超过我方总血量的 150% 才继续追
 const PURSUE_HP_LIMIT := 1.5
+## 统计追击双方战力时，附近参战单位的搜索半径（和团战判断一致）
+const PURSUE_POWER_RADIUS := 360.0
 ## 同一帧最多真正计算几条路径；多选右键时把 A* 分摊到后续几帧，避免卡顿
 const MAX_PATHS_PER_FRAME := 2
 ## 前方这么近有停下或正在干活的友军时，不再硬挤，改为重新寻路绕行
@@ -368,9 +370,9 @@ func attack(target: Node2D, manual := false) -> bool:
 		if int(target_team) < 0 and not (target.has_method("can_be_attacked_by")
 				and bool(target.call("can_be_attacked_by", team))):
 			return false
-	# 自动接敌时，逃跑且血量超过自己 150% 的目标不追；站着打的正常接战
+	# 自动接敌时，逃跑目标按附近双方总血量决定追不追；站着打的正常接战
 	if not manual and not target.has_method("get_surface_distance") \
-			and _target_is_fleeing(target) and _hp_of(target) > hp * PURSUE_HP_LIMIT:
+			and _target_is_fleeing(target) and not _should_pursue(target):
 		return false
 	# 已经在打同一个目标：AI 每次决策都会重复下发攻击指令，
 	# 重复走一遍会把攻击冷却清零，弓箭手就会连续快速射击
@@ -1015,8 +1017,39 @@ func _hp_of(target: Node) -> float:
 	return float(h) if h != null else 0.0
 
 
-## 目标是否正在朝远离自己的方向跑
+## 追击判断：把附近能参战的友军和敌军当前血量加起来，
+## 敌方总血量不超过我方 150% 才继续追。附近友军越多，能追的目标就越强
+func _should_pursue(target: Node2D) -> bool:
+	var ally_hp := hp
+	var enemy_hp := 0.0
+	var target_counted := false
+	for other in get_tree().get_nodes_in_group("units"):
+		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		if not _can_fight_back(other):
+			continue
+		if global_position.distance_to((other as Node2D).global_position) \
+				> PURSUE_POWER_RADIUS:
+			continue
+		var other_team = other.get("team")
+		if other_team == null:
+			continue
+		if int(other_team) == team:
+			ally_hp += _hp_of(other)
+		else:
+			enemy_hp += _hp_of(other)
+			if other == target:
+				target_counted = true
+	# 目标已经跑出搜索半径时，单独把它的血量算进敌方
+	if not target_counted:
+		enemy_hp += _hp_of(target)
+	return enemy_hp <= ally_hp * PURSUE_HP_LIMIT
+
+
+## 目标是否在逃跑/撤退：正在执行移动命令，或速度明显背离自己
 func _target_is_fleeing(target: Node2D) -> bool:
+	if String(target.get("_state")) == "move":
+		return true
 	var vel = target.get("linear_velocity")
 	if not (vel is Vector2):
 		return false
@@ -1197,8 +1230,8 @@ func _update_attack(delta: float) -> void:
 	var chasing := dist > engage_range
 	var pursuing_flee := chasing and not is_building and _target_is_fleeing(target)
 	_walk_speed = SPEED
-	# 追击按血量判断：逃跑目标超过自己 150% 血量就不再追（玩家手动指定的除外）
-	if pursuing_flee and not _manual_attack and _hp_of(target) > hp * PURSUE_HP_LIMIT:
+	# 追击按附近双方总血量判断：敌方超过我方 150% 就不再追（玩家手动指定的除外）
+	if pursuing_flee and not _manual_attack and not _should_pursue(target):
 		_state = "idle"
 		_attack_target = null
 		_surrounding = false

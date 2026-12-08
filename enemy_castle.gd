@@ -24,6 +24,8 @@ const FORWARD_HOLD_DIST := 1200.0
 @export var miner_hunt_radius := 520.0
 ## 玩家单位离己方矿工这么近就回防
 @export var defend_radius := 520.0
+## 玩家战斗单位进入老家周围这个半径就算进犯，空闲部队会主动接敌索敌
+@export var castle_defend_radius := 1800.0
 ## 玩家单位进入这个距离才主动交火
 @export var engage_radius := 640.0
 ## 战斗单位攒到这个数量才向玩家半场推进；不足时留在家附近发展
@@ -517,6 +519,24 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 					best = other as Node2D
 					best_dist = d
 				break
+	if best != null:
+		return best
+	# 敌方战斗单位已经压进老家周围：主动接敌，不再只等它们走进 640 的接战圈
+	best_dist = INF
+	for other in get_tree().get_nodes_in_group("units"):
+		if not _is_enemy(unit, other) or not (other is Node2D):
+			continue
+		if not other.has_method("can_attack") or not bool(other.call("can_attack")):
+			continue
+		if _target_saturated(other):
+			continue
+		var other_pos: Vector2 = (other as Node2D).global_position
+		if other_pos.distance_to(global_position) > castle_defend_radius:
+			continue
+		var d: float = unit.global_position.distance_to(other_pos)
+		if d < best_dist:
+			best = other as Node2D
+			best_dist = d
 	if best != null:
 		return best
 	best_dist = INF
