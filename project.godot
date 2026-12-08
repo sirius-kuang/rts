@@ -18,7 +18,7 @@ config/icon="res://icon.svg"
 [autoload]
 
 _mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
-Economy="*res://economy.gd"
+Economy="*res://economy_compat.gd"
 
 [display]
 

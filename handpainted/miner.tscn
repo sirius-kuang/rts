@@ -1,0 +1,204 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://handpainted/player_1.gd" id="1_unit"]
+[ext_resource type="Script" path="res://handpainted/unit_behavior.gd" id="3_behavior"]
+[ext_resource type="PackedScene" path="res://handpainted/health_bar.tscn" id="4_hp"]
+[ext_resource type="Texture2D" path="res://graphics/player/Pawn_Idle_Pickaxe.png" id="4_pawn_idle"]
+[ext_resource type="Texture2D" path="res://graphics/player/Pawn_Run_Pickaxe.png" id="5_pawn_run"]
+[ext_resource type="Texture2D" path="res://graphics/player/Pawn_Interact_Pickaxe.png" id="6_pawn_mine"]
+
+[sub_resource type="Resource" id="Resource_flee"]
+script = ExtResource("3_behavior")
+action = 1
+hp_below = 0.5
+flee_distance = 280.0
+
+[sub_resource type="AtlasTexture" id="AT_pi_0"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(0, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_1"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(192, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_2"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(384, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_3"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(576, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_4"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(768, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_5"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(960, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_6"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(1152, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pi_7"]
+atlas = ExtResource("4_pawn_idle")
+region = Rect2(1344, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_0"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(0, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_1"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(192, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_2"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(384, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_3"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(576, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_4"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(768, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pm_5"]
+atlas = ExtResource("6_pawn_mine")
+region = Rect2(960, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_0"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(0, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_1"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(192, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_2"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(384, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_3"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(576, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_4"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(768, 0, 192, 192)
+
+[sub_resource type="AtlasTexture" id="AT_pr_5"]
+atlas = ExtResource("5_pawn_run")
+region = Rect2(960, 0, 192, 192)
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_nmqdj"]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AT_pi_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_3")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_4")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_5")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_6")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pi_7")
+}],
+"loop": 1,
+"name": &"idle",
+"speed": 6.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AT_pm_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pm_1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pm_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pm_3")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pm_4")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pm_5")
+}],
+"loop": 1,
+"name": &"mine",
+"speed": 9.0
+}, {
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AT_pr_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pr_1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pr_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pr_3")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pr_4")
+}, {
+"duration": 1.0,
+"texture": SubResource("AT_pr_5")
+}],
+"loop": 1,
+"name": &"run",
+"speed": 10.0
+}]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_383ku"]
+size = Vector2(63, 66)
+
+[node name="Miner" type="RigidBody2D" unique_id=2024422010]
+collision_layer = 4
+collision_mask = 61
+mass = 0.8
+gravity_scale = 0.0
+lock_rotation = true
+script = ExtResource("1_unit")
+unit_type = "miner"
+idle_animation = "idle"
+run_animation = "run"
+max_hp = 50.0
+attack_damage = 0.0
+attack_range = 0.0
+behaviors = Array[ExtResource("3_behavior")]([SubResource("Resource_flee")])
+can_mine = true
+ring_radius = 30.0
+
+[node name="AnimatedSprite2D" type="AnimatedSprite2D" parent="." unique_id=1329801192]
+position = Vector2(0, -10)
+sprite_frames = SubResource("SpriteFrames_nmqdj")
+animation = &"idle"
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=123418181]
+position = Vector2(-5.5, -10)
+shape = SubResource("RectangleShape2D_383ku")
+
+[node name="HealthBar" parent="." unique_id=1411756564 instance=ExtResource("4_hp")]
+position = Vector2(0, -99)

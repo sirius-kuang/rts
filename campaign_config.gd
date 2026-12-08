@@ -9,7 +9,9 @@ extends RefCounted
 ##   2. 把 {"name": "关卡名", "scene": "res://campaign/xxx.tscn"} 加进 STAGES。
 ## 主菜单的“战役模式”按钮会加载 STAGES 里的第一关。
 
-const STAGES := []
+const STAGES := [
+	{"name": "手绘地图", "scene": "res://handpainted/map.tscn"},
+]
 
 
 static func get_first_stage() -> Dictionary:
