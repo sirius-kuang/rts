@@ -9,7 +9,7 @@ signal captured
 ## 打空血后需要多少秒才能被我方占领
 @export var capture_time := 5.0
 ## 占领判定半径
-@export var capture_radius := 150.0
+@export var capture_radius := 300.0
 
 var hp := 0.0
 var _depleted := false

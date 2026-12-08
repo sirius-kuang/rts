@@ -17,3 +17,6 @@ Thumbs.db
 node_modules/
 __pycache__/
 *.pyc
+
+# 导出构建产物
+build/

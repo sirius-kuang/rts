@@ -29,7 +29,7 @@ var _capture_progress := 0.0
 ## 正在占领的单位数（给状态面板显示用）
 var capture_units := 1
 ## 占领判定半径（像素）
-@export var capture_radius := 150.0
+@export var capture_radius := 300.0
 ## 占领所需秒数
 @export var capture_time := 5.0
 ## 塔满时产出的单位先在门口待命，等有空位再进塔

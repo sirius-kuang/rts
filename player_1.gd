@@ -353,7 +353,7 @@ func _return_to_tower_if_ordered() -> bool:
 		return false
 	var tower = get_meta("return_tower")
 	remove_meta("return_tower")
-	if tower is Node2D and is_instance_valid(tower):
+	if is_instance_valid(tower) and tower is Node2D:
 		enter_tower(tower)
 		return true
 	return false

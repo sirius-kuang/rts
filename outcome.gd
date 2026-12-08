@@ -16,6 +16,8 @@ const DEFEAT_TEX := "res://graphics/ui/defeat.png"
 @export var pause_on_finish := true
 @export var victory_text := "胜利：敌方所有据点已被占领"
 @export var defeat_text := "失败：我方所有据点已失守"
+## 自由模式开局玩家额外金币：150 + 350 = 500 起手，AI 保持 150
+const PLAYER_START_BONUS := 350
 
 var _elapsed := 0.0
 var _timer := 0.0
@@ -28,6 +30,8 @@ func _ready() -> void:
 	add_to_group("outcome")
 	if Economy != null and Economy.has_method("reset_round"):
 		Economy.reset_round()
+		Economy.gold += PLAYER_START_BONUS
+		Economy.gold_changed.emit(Economy.gold)
 
 
 func _process(delta: float) -> void:

@@ -173,9 +173,9 @@ func _assign_mining() -> void:
 		if unit.has_method("is_mining") and unit.call("is_mining"):
 			var assigned = _miner_mine.get(unit.get_instance_id())
 			# 矿工也可能自己就近开矿了，按它当前的目标登记
-			if not (assigned is Node2D) or not is_instance_valid(assigned):
+			if not is_instance_valid(assigned) or not (assigned is Node2D):
 				assigned = unit.get("_mine_target")
-			if assigned is Node2D and is_instance_valid(assigned):
+			if is_instance_valid(assigned) and assigned is Node2D:
 				_miner_mine[unit.get_instance_id()] = assigned
 				claimed[assigned.get_instance_id()] = true
 			else:
@@ -398,7 +398,7 @@ func _pick_neutral_tower() -> Node2D:
 func _tower_team_count(tower: Node2D) -> int:
 	var n := 0
 	for unit in tower.get("units"):
-		if unit is Node2D and is_instance_valid(unit) and _same_team(unit):
+		if is_instance_valid(unit) and unit is Node2D and _same_team(unit):
 			n += 1
 	for unit in get_tree().get_nodes_in_group("units"):
 		if not (unit is Node2D) or not _same_team(unit):
@@ -414,7 +414,7 @@ func _tower_team_count(tower: Node2D) -> int:
 func _tower_planned_types(tower: Node2D) -> Dictionary:
 	var counts := {}
 	for unit in tower.get("units"):
-		if unit is Node2D and is_instance_valid(unit) and _same_team(unit):
+		if is_instance_valid(unit) and unit is Node2D and _same_team(unit):
 			var t := String(unit.get("unit_type"))
 			counts[t] = int(counts.get(t, 0)) + 1
 	for unit in get_tree().get_nodes_in_group("units"):
@@ -480,7 +480,7 @@ func _purge_capture_meta(units: Array) -> void:
 		if not unit.has_meta("capture_tower"):
 			continue
 		var tower = unit.get_meta("capture_tower")
-		var still_going: bool = tower is Node2D and is_instance_valid(tower) \
+		var still_going: bool = is_instance_valid(tower) and tower is Node2D \
 			and tower.has_method("is_neutral") and tower.call("is_neutral") \
 			and unit.has_method("is_entering_tower") \
 			and unit.call("is_entering_tower", tower)
