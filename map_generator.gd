@@ -1465,13 +1465,14 @@ func _place_river_stone_bar() -> void:
 	cells.append_array(half_b)
 	if cells.size() < 3:
 		return
-	# 先随机留 1–2 个缺口，再保证任何一段连续石带都不超过 RIVER_BAR_MAX_RUN 块
+	# 先随机留 1–2 个缺口，再保证任何一段连续石带都不超过 RIVER_BAR_MAX_RUN 块。
+	# 缺口至少两格宽，单格石缝会让士兵在水里卡住过不去
 	var gap_count := 1 if _rng.randf() < RIVER_BAR_SINGLE_GAP_CHANCE else 2
 	var gaps := {}
-	var guard := 0
-	while gaps.size() < gap_count and guard < 20:
-		guard += 1
-		gaps[_rng.randi_range(0, cells.size() - 1)] = true
+	for _gap in gap_count:
+		var gap_idx := _rng.randi_range(0, maxi(cells.size() - 2, 0))
+		gaps[gap_idx] = true
+		gaps[mini(gap_idx + 1, cells.size() - 1)] = true
 	var run := 0
 	for i in cells.size():
 		if gaps.has(i):

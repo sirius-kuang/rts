@@ -67,16 +67,8 @@ const FINISH_RANGE := 320.0
 const FINISH_SWITCH_DIST := 180.0
 ## 选攻击目标时血量的权重：越残血越优先，但最多相当于拉近这么多距离
 const TARGET_HP_WEIGHT := 120.0
-## 目标正在逃跑时的追击加速：否则同速单位永远追不上，只会一直跟跑
-const CHASE_SPEED_FACTOR := 1.15
-## 自动追击时，这么久没能缩短与目标的距离就放弃（目标在逃跑，追不上）
-const CHASE_GIVEUP_TIME := 0.8
-## 单次自动追击最多离开交战起点这么远，防止被残血敌人一路引进包围圈
-const CHASE_LEASH := 440.0
-## 与目标的距离至少缩短这么多，才算追击有进展
-const CHASE_PROGRESS_EPS := 20.0
-## 放弃追击后，这段时间内不再自动把同一个目标捡回来追
-const CHASE_IGNORE_TIME := 3.0
+## 追击逃跑目标时，对方当前血量不超过自己血量的 150% 才继续追
+const PURSUE_HP_LIMIT := 1.5
 ## 同一帧最多真正计算几条路径；多选右键时把 A* 分摊到后续几帧，避免卡顿
 const MAX_PATHS_PER_FRAME := 2
 ## 前方这么近有停下或正在干活的友军时，不再硬挤，改为重新寻路绕行
@@ -165,19 +157,10 @@ var _press_cooldown := 0.0
 var _attack_timer := 0.0
 var _attack_anim_left := 0.0
 var _chase_timer := 0.0
-## 自动追击的起点、最近距离和停滞时间：追不上就撤回去，避免被引进包围圈
-var _chase_origin := Vector2.ZERO
-var _chase_best_dist := INF
-var _chase_stall := 0.0
 ## 追击逃跑目标时是否可以直接直线追（直线被挡时回退到 A*）
 var _direct_chase := false
 var _direct_timer := 0.0
-## 站在水里待命时，自动走上岸的冷却，避免反复触发
-var _water_escape_cd := 0.0
-## 刚放弃追击的目标，短时间内不再自动追它
-var _ignored_target: Node2D = null
-var _ignored_timer := 0.0
-## 本次攻击是玩家手动指定的：手动追击不受距离/停滞限制
+## 本次攻击是玩家手动指定的：手动追击不受血量对比限制
 var _manual_attack := false
 ## 寻路请求延迟到后续帧计算，避免多个单位同一帧一起算 A*
 var _repath_pending := false
@@ -279,10 +262,6 @@ func _clear_mining() -> void:
 
 func move_to(world_pos: Vector2) -> void:
 	_clear_mining()
-	# 落点不要停在水里：点到水面时自动吸附到最近的岸上
-	var move_pf := _get_pathfinder()
-	if move_pf != null and move_pf.has_method("nearest_dry_point"):
-		world_pos = move_pf.call("nearest_dry_point", world_pos)
 	# 正在交战时给的新移动指令 = 脱离战斗，本次寻路途中不再自动接敌
 	if _state == "attack":
 		_suppress_auto_engage = true
@@ -389,12 +368,9 @@ func attack(target: Node2D, manual := false) -> bool:
 		if int(target_team) < 0 and not (target.has_method("can_be_attacked_by")
 				and bool(target.call("can_be_attacked_by", team))):
 			return false
-	# 刚放弃追击的目标有冷却，避免 AI 下一轮决策又把它捡回来一路追
-	if not manual and _is_ignored(target):
-		return false
-	# 远到按追击上限半路就会放弃的目标干脆不接，免得来回折返
-	if not manual \
-			and global_position.distance_to(target.global_position) > CHASE_LEASH + attack_range:
+	# 自动接敌时，逃跑且血量超过自己 150% 的目标不追；站着打的正常接战
+	if not manual and not target.has_method("get_surface_distance") \
+			and _target_is_fleeing(target) and _hp_of(target) > hp * PURSUE_HP_LIMIT:
 		return false
 	# 已经在打同一个目标：AI 每次决策都会重复下发攻击指令，
 	# 重复走一遍会把攻击冷却清零，弓箭手就会连续快速射击
@@ -413,9 +389,6 @@ func attack(target: Node2D, manual := false) -> bool:
 	if not was_attacking:
 		_attack_timer = 0.0
 	_chase_timer = 0.0
-	_chase_origin = global_position
-	_chase_best_dist = INF
-	_chase_stall = 0.0
 	_friend_block_time = 0.0
 	_manual_attack = manual
 	_surround_best_dist = INF
@@ -561,10 +534,6 @@ func _update_health_bar() -> void:
 func _physics_process(delta: float) -> void:
 	if _state == "dead":
 		return
-	if _ignored_timer > 0.0:
-		_ignored_timer -= delta
-		if _ignored_timer <= 0.0:
-			_ignored_target = null
 	if _mine_ignore_timer > 0.0:
 		_mine_ignore_timer -= delta
 		if _mine_ignore_timer <= 0.0:
@@ -620,18 +589,6 @@ func _damp_velocity_into_target() -> void:
 func _update_idle(delta: float) -> void:
 	if _return_to_tower_if_ordered():
 		return
-	# 待命时不要站在水中央：自动走到最近的岸上
-	if _water_escape_cd > 0.0:
-		_water_escape_cd -= delta
-	else:
-		var pf := _get_pathfinder()
-		if pf != null and pf.has_method("nearest_dry_point") \
-				and pf.has_method("is_water") and bool(pf.call("is_water", global_position)):
-			var dry: Vector2 = pf.call("nearest_dry_point", global_position)
-			if dry.distance_to(global_position) > 8.0:
-				_water_escape_cd = 2.0
-				move_to(dry)
-				return
 	# 没有命令时缓慢刹车；被其他单位撞到会保留一部分动量继续滑动
 	linear_velocity = linear_velocity.move_toward(Vector2.ZERO, IDLE_BRAKE * delta)
 	if linear_velocity.length() > 8.0:
@@ -1008,8 +965,6 @@ func _find_finishable_enemy(max_dist: float) -> Node2D:
 		var other_team = other.get("team")
 		if other_team == null or int(other_team) == team:
 			continue
-		if _is_ignored(other):
-			continue
 		var dist := global_position.distance_to((other as Node2D).global_position)
 		if dist > max_dist:
 			continue
@@ -1033,8 +988,6 @@ func _find_attack_target(max_dist: float) -> Node2D:
 		var other_team = other.get("team")
 		if other_team == null or int(other_team) == team:
 			continue
-		if _is_ignored(other):
-			continue
 		var dist := global_position.distance_to((other as Node2D).global_position)
 		if dist > max_dist:
 			continue
@@ -1044,7 +997,7 @@ func _find_attack_target(max_dist: float) -> Node2D:
 			best_score = score
 	# 敌方塔楼也作为候选目标，同样越近、血越少越优先
 	for node in get_tree().get_nodes_in_group("attackable_buildings"):
-		if not _is_enemy_building(node) or _is_ignored(node):
+		if not _is_enemy_building(node):
 			continue
 		var dist := global_position.distance_to((node as Node2D).global_position)
 		if dist > max_dist:
@@ -1056,15 +1009,10 @@ func _find_attack_target(max_dist: float) -> Node2D:
 	return best
 
 
-func _is_ignored(target: Node) -> bool:
-	if _ignored_timer <= 0.0 or _ignored_target == null:
-		return false
-	if not is_instance_valid(_ignored_target) or _ignored_target != target:
-		return false
-	# 目标自己又靠近到眼前就不算“追不上”，照常还手，免得站着挨打。
-	# 阈值别放太宽，否则刚放弃的目标还在一小段距离外就会被立刻重新捡回来追
-	return global_position.distance_to((target as Node2D).global_position) \
-		> maxf(attack_range * 1.2, 120.0)
+## 目标当前血量（用于追击判断）
+func _hp_of(target: Node) -> float:
+	var h = target.get("hp")
+	return float(h) if h != null else 0.0
 
 
 ## 目标是否正在朝远离自己的方向跑
@@ -1120,19 +1068,10 @@ func _update_move(delta: float) -> void:
 		return
 	_track_stuck(delta)
 
-	# 被友军、墙体或地形卡住太久就停下别再硬挤；
-	# 但如果正卡在水里，先设法走上最近的岸，别停在水中央
+	# 被友军、墙体或地形卡住太久就停下别再硬挤
 	if linear_velocity.length() < 30.0:
 		_blocked_time += delta
 		if _blocked_time >= 2.5:
-			var pf := _get_pathfinder()
-			if pf != null and pf.has_method("nearest_dry_point") \
-					and pf.has_method("is_water") and bool(pf.call("is_water", global_position)):
-				var dry: Vector2 = pf.call("nearest_dry_point", global_position)
-				if dry.distance_to(global_position) > 8.0:
-					_blocked_time = 0.0
-					move_to(dry)
-					return
 			stop_orders()
 	else:
 		_blocked_time = 0.0
@@ -1256,11 +1195,15 @@ func _update_attack(delta: float) -> void:
 
 	var chase_goal := target_pos
 	var chasing := dist > engage_range
-	# 追逃跑目标时略微提速，避免同速单位永远差一截、只能跟着绕
 	var pursuing_flee := chasing and not is_building and _target_is_fleeing(target)
 	_walk_speed = SPEED
-	if pursuing_flee:
-		_walk_speed = SPEED * CHASE_SPEED_FACTOR
+	# 追击按血量判断：逃跑目标超过自己 150% 血量就不再追（玩家手动指定的除外）
+	if pursuing_flee and not _manual_attack and _hp_of(target) > hp * PURSUE_HP_LIMIT:
+		_state = "idle"
+		_attack_target = null
+		_surrounding = false
+		_play_idle()
+		return
 	if _surrounding:
 		var slot := _approach_point(target_pos)
 		var slot_dist := global_position.distance_to(slot)
@@ -1304,11 +1247,6 @@ func _update_attack(delta: float) -> void:
 					_face(direct.x)
 					_play_run()
 					return
-		# 自动追击追不上就放弃：残血敌人逃跑时不会一路追进敌人堆里。
-		# 建筑不会跑，拆塔时不要因为绕路暂时拉不近距离就半途放弃。
-		if not _manual_attack and not is_building and _should_abandon_chase(dist, delta):
-			_abandon_chase(target)
-			return
 		# 近战拆塔：靠近后不再反复走 A*，直接朝自己的包围位/塔身走，避免来回晃
 		if is_building and projectile_scene == null \
 				and dist <= BUILDING_APPROACH_RANGE and _press_cooldown <= 0.0:
@@ -1358,8 +1296,6 @@ func _update_attack(delta: float) -> void:
 			_track_stuck(delta)
 		return
 
-	_chase_stall = 0.0
-	_chase_best_dist = minf(_chase_best_dist, dist)
 	linear_velocity = linear_velocity.move_toward(Vector2.ZERO, ATTACK_BRAKE * delta)
 	_face(to_target.x)
 	_attack_timer -= delta
@@ -1373,33 +1309,6 @@ func _update_attack(delta: float) -> void:
 			target.take_damage(attack_damage, self)
 	if _attack_anim_left <= 0.0:
 		_play_idle()
-
-
-## 自动追击判断：目标一直在跑（距离不再缩短）或者已经把单位带离交战起点太远，
-## 就放弃追击。双方移动速度一样，残血目标一旦逃跑是永远追不上的。
-func _should_abandon_chase(dist: float, delta: float) -> bool:
-	if global_position.distance_to(_chase_origin) > CHASE_LEASH:
-		return true
-	if dist < _chase_best_dist - CHASE_PROGRESS_EPS:
-		_chase_best_dist = dist
-		_chase_stall = 0.0
-	else:
-		_chase_stall += delta
-	return _chase_stall >= CHASE_GIVEUP_TIME
-
-
-## 放弃追击：目标进入短时黑名单，并退回交战起点附近，避免站在原地被包围
-func _abandon_chase(target: Node2D) -> void:
-	_ignored_target = target
-	_ignored_timer = CHASE_IGNORE_TIME
-	# 塔楼放出来的剑士：敌人跑掉了就回塔
-	if _return_to_tower_if_ordered():
-		return
-	var back := _chase_origin
-	var pf := _get_pathfinder()
-	if pf != null and pf.has_method("resolve_open_goal"):
-		back = pf.resolve_open_goal(back, 2)
-	move_to(back)
 
 
 func _update_mine(delta: float) -> void:
