@@ -67,6 +67,8 @@ const FINISH_RANGE := 320.0
 const FINISH_SWITCH_DIST := 180.0
 ## 选攻击目标时血量的权重：越残血越优先，但最多相当于拉近这么多距离
 const TARGET_HP_WEIGHT := 120.0
+## 目标正在逃跑时的追击加速：否则同速单位永远追不上，只会一直跟跑
+const CHASE_SPEED_FACTOR := 1.15
 ## 自动追击时，这么久没能缩短与目标的距离就放弃（目标在逃跑，追不上）
 const CHASE_GIVEUP_TIME := 0.8
 ## 单次自动追击最多离开交战起点这么远，防止被残血敌人一路引进包围圈
@@ -167,6 +169,11 @@ var _chase_timer := 0.0
 var _chase_origin := Vector2.ZERO
 var _chase_best_dist := INF
 var _chase_stall := 0.0
+## 追击逃跑目标时是否可以直接直线追（直线被挡时回退到 A*）
+var _direct_chase := false
+var _direct_timer := 0.0
+## 站在水里待命时，自动走上岸的冷却，避免反复触发
+var _water_escape_cd := 0.0
 ## 刚放弃追击的目标，短时间内不再自动追它
 var _ignored_target: Node2D = null
 var _ignored_timer := 0.0
@@ -272,6 +279,10 @@ func _clear_mining() -> void:
 
 func move_to(world_pos: Vector2) -> void:
 	_clear_mining()
+	# 落点不要停在水里：点到水面时自动吸附到最近的岸上
+	var move_pf := _get_pathfinder()
+	if move_pf != null and move_pf.has_method("nearest_dry_point"):
+		world_pos = move_pf.call("nearest_dry_point", world_pos)
 	# 正在交战时给的新移动指令 = 脱离战斗，本次寻路途中不再自动接敌
 	if _state == "attack":
 		_suppress_auto_engage = true
@@ -595,7 +606,10 @@ func _damp_velocity_into_target() -> void:
 		return
 	var to_target := target.global_position - global_position
 	var dist := to_target.length()
-	if dist <= 0.01 or dist >= NO_PUSH_DIST:
+	# 只有真正贴身时才消去朝向目标的推力。阻尼距离必须比攻击距离短，
+	# 否则近战会在射程外就被卸掉速度，永远追不上逃跑的敌人
+	var damp_dist := minf(NO_PUSH_DIST, attack_range * 0.6)
+	if dist <= 0.01 or dist >= damp_dist:
 		return
 	var dir := to_target / dist
 	var inward := linear_velocity.dot(dir)
@@ -606,6 +620,18 @@ func _damp_velocity_into_target() -> void:
 func _update_idle(delta: float) -> void:
 	if _return_to_tower_if_ordered():
 		return
+	# 待命时不要站在水中央：自动走到最近的岸上
+	if _water_escape_cd > 0.0:
+		_water_escape_cd -= delta
+	else:
+		var pf := _get_pathfinder()
+		if pf != null and pf.has_method("nearest_dry_point") \
+				and pf.has_method("is_water") and bool(pf.call("is_water", global_position)):
+			var dry: Vector2 = pf.call("nearest_dry_point", global_position)
+			if dry.distance_to(global_position) > 8.0:
+				_water_escape_cd = 2.0
+				move_to(dry)
+				return
 	# 没有命令时缓慢刹车；被其他单位撞到会保留一部分动量继续滑动
 	linear_velocity = linear_velocity.move_toward(Vector2.ZERO, IDLE_BRAKE * delta)
 	if linear_velocity.length() > 8.0:
@@ -1035,9 +1061,21 @@ func _is_ignored(target: Node) -> bool:
 		return false
 	if not is_instance_valid(_ignored_target) or _ignored_target != target:
 		return false
-	# 目标自己又靠近到眼前就不算“追不上”，照常还手，免得站着挨打
+	# 目标自己又靠近到眼前就不算“追不上”，照常还手，免得站着挨打。
+	# 阈值别放太宽，否则刚放弃的目标还在一小段距离外就会被立刻重新捡回来追
 	return global_position.distance_to((target as Node2D).global_position) \
-		> maxf(attack_range, 200.0)
+		> maxf(attack_range * 1.2, 120.0)
+
+
+## 目标是否正在朝远离自己的方向跑
+func _target_is_fleeing(target: Node2D) -> bool:
+	var vel = target.get("linear_velocity")
+	if not (vel is Vector2):
+		return false
+	var away := target.global_position - global_position
+	if away.length() < 1.0:
+		return false
+	return (vel as Vector2).dot(away.normalized()) > 40.0
 
 
 ## 没有在检查器里配置优先级行时，用一套默认行为：残血逃跑，否则见敌追击
@@ -1082,10 +1120,19 @@ func _update_move(delta: float) -> void:
 		return
 	_track_stuck(delta)
 
-	# 被友军、墙体或地形卡住太久就停下别再硬挤
+	# 被友军、墙体或地形卡住太久就停下别再硬挤；
+	# 但如果正卡在水里，先设法走上最近的岸，别停在水中央
 	if linear_velocity.length() < 30.0:
 		_blocked_time += delta
 		if _blocked_time >= 2.5:
+			var pf := _get_pathfinder()
+			if pf != null and pf.has_method("nearest_dry_point") \
+					and pf.has_method("is_water") and bool(pf.call("is_water", global_position)):
+				var dry: Vector2 = pf.call("nearest_dry_point", global_position)
+				if dry.distance_to(global_position) > 8.0:
+					_blocked_time = 0.0
+					move_to(dry)
+					return
 			stop_orders()
 	else:
 		_blocked_time = 0.0
@@ -1209,6 +1256,11 @@ func _update_attack(delta: float) -> void:
 
 	var chase_goal := target_pos
 	var chasing := dist > engage_range
+	# 追逃跑目标时略微提速，避免同速单位永远差一截、只能跟着绕
+	var pursuing_flee := chasing and not is_building and _target_is_fleeing(target)
+	_walk_speed = SPEED
+	if pursuing_flee:
+		_walk_speed = SPEED * CHASE_SPEED_FACTOR
 	if _surrounding:
 		var slot := _approach_point(target_pos)
 		var slot_dist := global_position.distance_to(slot)
@@ -1231,8 +1283,27 @@ func _update_attack(delta: float) -> void:
 		else:
 			_surround_best_dist = INF
 			_surround_stall = 0.0
+			# 已经站在包围位附近：守住这个位置等贴塔时机，
+			# 不要反过来朝塔心寻路（塔心在阻挡区里，会把单位带得绕圈）
+			chase_goal = slot
 
 	if chasing:
+		# 追逃跑单位时直接直线压上去：反复对移动目标重算 A* 会追着旧路点
+		# 来回拐弯，看起来像原地转圈。直线被墙挡住才回退到寻路
+		if pursuing_flee:
+			_direct_timer -= delta
+			if _direct_timer <= 0.0:
+				_direct_timer = 0.2
+				_direct_chase = _straight_reach_clear(target_pos)
+			if _direct_chase:
+				var direct := target_pos - global_position
+				if direct.length() > 0.01:
+					var approach := _avoid_walls(direct.normalized())
+					linear_velocity = linear_velocity.move_toward(
+						approach * _walk_speed, ACCEL * delta)
+					_face(direct.x)
+					_play_run()
+					return
 		# 自动追击追不上就放弃：残血敌人逃跑时不会一路追进敌人堆里。
 		# 建筑不会跑，拆塔时不要因为绕路暂时拉不近距离就半途放弃。
 		if not _manual_attack and not is_building and _should_abandon_chase(dist, delta):
@@ -1262,8 +1333,10 @@ func _update_attack(delta: float) -> void:
 						approach * _walk_speed, ACCEL * delta)
 					_face(to_target.x)
 					_play_run()
-					# 顶墙看门狗：原地顶了 1 秒就暂时放弃直线压塔，改用 A* 绕行
-					if global_position.distance_to(_last_pos) < 2.0:
+					# 顶墙看门狗：原地顶了 1 秒就暂时放弃直线压塔，改用 A* 绕行。
+					# 前面被友军堵住时不要判定成“顶墙”，否则会反复后撤再挤上来
+					if not _friend_in_way(approach) \
+							and global_position.distance_to(_last_pos) < 2.0:
 						_press_stall += delta
 						if _press_stall >= 1.0:
 							_press_stall = 0.0
@@ -1713,6 +1786,9 @@ func _avoid_dir(dir: Vector2) -> Vector2:
 	var ahead_weight := 0.0
 	for other in get_tree().get_nodes_in_group("units"):
 		if other == self or not (other is Node2D) or not is_instance_valid(other):
+			continue
+		# 追击目标不参与避让，否则会绕着猎物打转而不是贴上去
+		if other == _attack_target and not _surrounding:
 			continue
 		var delta_pos: Vector2 = (other as Node2D).global_position - global_position
 		var dist := delta_pos.length()

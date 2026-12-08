@@ -29,6 +29,19 @@ func _ready() -> void:
 	_fit_hit_area()
 
 
+## 外部指定头像贴图（tower.gd 按兵种传入）。
+## 入树前调用会在 _ready 里统一适配；入树后调用会立刻重新适配。
+func set_portrait(tex: Texture2D) -> void:
+	if tex == null:
+		return
+	var p := get_node_or_null("Portrait") as Sprite2D
+	if p == null:
+		return
+	p.texture = tex
+	if _portrait != null:
+		_fit_portrait()
+
+
 ## 把填进来的图自动裁成正方形并缩放到圆的直径
 func _fit_portrait() -> void:
 	var tex := _portrait.texture

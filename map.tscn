@@ -10,6 +10,7 @@
 [ext_resource type="Script" path="res://unit_status_panel.gd" id="11_7vxqa"]
 [ext_resource type="Script" path="res://map_generator.gd" id="12_mapgen"]
 [ext_resource type="Script" path="res://gold_ui.gd" id="13_gold_ui"]
+[ext_resource type="Script" path="res://outcome.gd" id="14_outcome"]
 
 [node name="map" type="Node2D" unique_id=1130208997]
 y_sort_enabled = true
@@ -19,6 +20,7 @@ script = ExtResource("1_p5pve")
 script = ExtResource("12_mapgen")
 map_width = 120
 map_height = 120
+rng_seed = 0
 
 [node name="PathFinder" type="Node" parent="." unique_id=144440173]
 script = ExtResource("10_pathfinder")
@@ -59,7 +61,10 @@ script = ExtResource("11_7vxqa")
 [node name="GoldUI" type="Control" parent="ui" unique_id=158599469]
 layout_mode = 3
 anchors_preset = 0
-offset_right = 180.0
-offset_bottom = 36.0
+offset_right = 340.0
+offset_bottom = 64.0
 mouse_filter = 2
 script = ExtResource("13_gold_ui")
+
+[node name="Outcome" type="Node" parent="."]
+script = ExtResource("14_outcome")

@@ -46,6 +46,10 @@ const RELEASE_INTERVAL := 0.7
 const RELEASE_WALK_DIST := 90.0
 const ICON_SCENE = preload("res://garrison_icon.tscn")
 const ARROW_SCENE = preload("res://arrow.tscn")
+## 塔顶驻军头像：按兵种使用战役模式同款立绘
+const PORTRAIT_SWORD := preload("res://graphics/ui/portrait_sword.png")
+const PORTRAIT_ARCHER := preload("res://graphics/ui/portrait_archer.png")
+const PORTRAIT_MINER := preload("res://graphics/ui/portrait_miner.png")
 ## 图标之间的间距。Icons 节点做了 1/zoom 缩放，所以这里的单位等于屏幕像素。
 const ICON_GAP := 46.0
 ## 出塔后的落脚点横向错开，三个一组形成小堆，避免排成一条线互相顶
@@ -515,9 +519,23 @@ func _rebuild_icons() -> void:
 	var n := units.size()
 	for i in n:
 		var icon = ICON_SCENE.instantiate()
+		# 先给头像图再入树，图标自己会在 _ready 里适配成圆形
+		if icon.has_method("set_portrait"):
+			icon.set_portrait(_portrait_for(units[i]))
 		_icons.add_child(icon)
 		icon.unit = units[i]
 		icon.position = Vector2((i - (n - 1) * 0.5) * ICON_GAP, 0.0)
+
+
+## 按兵种挑驻军头像
+func _portrait_for(unit: Node2D) -> Texture2D:
+	match unit_type_of(unit):
+		"archer":
+			return PORTRAIT_ARCHER
+		"miner":
+			return PORTRAIT_MINER
+		_:
+			return PORTRAIT_SWORD
 
 
 func is_producing() -> bool:

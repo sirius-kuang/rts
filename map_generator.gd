@@ -166,7 +166,6 @@ var _max_river_path_len := MAX_RIVER_PATH_LEN
 var _max_river_candidate_len := 500
 var _river_short_path := 150
 var _river_full_area := 950
-var _river_avoid_water := false
 
 ## 楼梯蒙版导出的 PNG；由 tools/bake_map.tscn 首次烘焙时生成，之后直接复用
 const STAIR_MASK_TEXTURE_PATH := "res://graphics/Tileset/tilemap_stair_mask.png"
@@ -211,11 +210,12 @@ func _generate() -> void:
 		_rng.seed = rng_seed
 	_area_scale = float(map_width * map_height) / float(GEN_REFERENCE_AREA)
 	_linear_scale = sqrt(_area_scale)
-	_target_river_area = int(round(TARGET_RIVER_AREA * _area_scale))
+	# 河流是线状要素，面积按边长（而不是面积）缩放，地图变大时才不会变成肥胖水团
+	_target_river_area = int(round(TARGET_RIVER_AREA * _linear_scale))
 	_max_river_path_len = int(round(MAX_RIVER_PATH_LEN * _linear_scale))
 	_max_river_candidate_len = int(round(500.0 * _linear_scale))
 	_river_short_path = int(round(150.0 * _linear_scale))
-	_river_full_area = int(round(950.0 * _area_scale))
+	_river_full_area = int(round(950.0 * _linear_scale))
 	print("MapGenerator: seed=", _rng.seed, " size=", map_width, "x", map_height,
 		" scale=", _area_scale)
 
@@ -2092,18 +2092,16 @@ func _place_water(left: Vector2i, right: Vector2i) -> void:
 	var lake_count := maxi(1, roundi(_rng.randi_range(1, 3) * _linear_scale))
 	for i in lake_count:
 		_grow_lake(zones, protected)
-	# 全图只保留一条河，不再有河流交叉
+	# 全图只保留一条河；河可以直接穿过湖泊，水域重叠后自然融为一体
 	var rivers_made := 0
-	_river_avoid_water = true
-	_target_river_area = int(round(TARGET_RIVER_AREA * _area_scale))
+	_target_river_area = int(round(TARGET_RIVER_AREA * _linear_scale))
 	var before := _water_cells.size()
 	_place_river(zones, protected)
-	# 避让模式更难找到路径；失败时再试一次，尽量保证有一条河
+	# 偶发放不下时再试一次，尽量保证有一条河
 	if _water_cells.size() == before:
 		_place_river(zones, protected)
 	if _water_cells.size() > before:
 		rivers_made += 1
-	_river_avoid_water = false
 	print("MapGenerator: water=", _water_cells.size(), " lakes=", _lake_groups.size(),
 		" rivers=", rivers_made, " river=", _river_area, " path=", _river_path_len,
 		" cl=", _river_clearance, " raw=", _river_fill_area)
@@ -2312,16 +2310,8 @@ func _find_lake_river_path(lake_cells: Array, clearance: int, zones: Array, \
 	return _bfs_river_path(sources, goals, clearance, zones, protected, true, axis)
 
 
-## 河水填充格：避让模式下不能与已有水域相邻，保证多条河互不相交
 func _river_fill_ok(cell: Vector2i, zones: Array, protected: Dictionary) -> bool:
-	if not _water_can_be(cell, zones, protected, true):
-		return false
-	if _river_avoid_water:
-		for dx in range(-1, 2):
-			for dy in range(-1, 2):
-				if _water_cells.has(cell + Vector2i(dx, dy)):
-					return false
-	return true
+	return _water_can_be(cell, zones, protected, true)
 
 
 func _river_fill_cells(path: Array, clearance: int, zones: Array,
@@ -2856,69 +2846,6 @@ func _commit_river_path(fills: Dictionary, path: Array, clearance: int,
 	_commit_river(fills)
 
 
-## 直接在空地上画一条大波长正弦细线，再沿它扩宽；天然不会自交成水团
-func _make_river_anchors(cross_len: int, margin: int) -> Array[Vector2]:
-	var lo := float(margin)
-	var hi := float(cross_len - 1 - margin)
-	if hi - lo < 6.0:
-		return []
-	var count := _rng.randi_range(4, 7)
-	var anchors: Array[Vector2] = []
-	anchors.append(Vector2(0.0, _rng.randf_range(lo, hi)))
-	var spacing := 1.0 / float(count - 1)
-	for i in range(1, count - 1):
-		var base_t := float(i) * spacing
-		var jitter := _rng.randf_range(-0.35, 0.35) * spacing
-		var t := clampf(base_t + jitter, 0.04, 0.96)
-		anchors.append(Vector2(t, _rng.randf_range(lo, hi)))
-	anchors.append(Vector2(1.0, _rng.randf_range(lo, hi)))
-	return anchors
-
-
-func _sample_river_curve(anchors: Array[Vector2], t: float) -> float:
-	var idx := 0
-	while idx < anchors.size() - 2 and t > anchors[idx + 1].x:
-		idx += 1
-	var a1: Vector2 = anchors[idx]
-	var a2: Vector2 = anchors[idx + 1]
-	var p0 := anchors[maxi(idx - 1, 0)].y
-	var p1 := a1.y
-	var p2 := a2.y
-	var p3 := anchors[mini(idx + 2, anchors.size() - 1)].y
-	var span := a2.x - a1.x
-	var u := 0.0 if span <= 0.001 else clampf((t - a1.x) / span, 0.0, 1.0)
-	var u2 := u * u
-	var u3 := u2 * u
-	return 0.5 * (2.0 * p1 + (-p0 + p2) * u \
-		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 \
-		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3)
-
-
-func _build_irregular_river_path(vertical: bool, anchors: Array[Vector2],
-		margin: int) -> Array[Vector2i]:
-	var path: Array[Vector2i] = []
-	var primary_len := map_height if vertical else map_width
-	var cross_len := map_width if vertical else map_height
-	var prev_cross := -1
-	for p in primary_len:
-		var t := float(p) / float(maxi(primary_len - 1, 1))
-		var raw_cross := _sample_river_curve(anchors, t)
-		var target := clampi(int(round(raw_cross)), margin, cross_len - 1 - margin)
-		if p == 0:
-			path.append(Vector2i(target, 0) if vertical else Vector2i(0, target))
-			prev_cross = target
-			continue
-		var step := 1 if target >= prev_cross else -1
-		var cross := prev_cross
-		while true:
-			path.append(Vector2i(cross, p) if vertical else Vector2i(p, cross))
-			if cross == target:
-				break
-			cross += step
-		prev_cross = target
-	return path
-
-
 func _random_edge_cell(edge: int, margin: int) -> Vector2i:
 	match edge:
 		0:
@@ -2933,68 +2860,15 @@ func _random_edge_cell(edge: int, margin: int) -> Vector2i:
 			return Vector2i(0, _rng.randi_range(margin, map_height - 1 - margin))
 
 
-func _sample_catmull2d(points: Array[Vector2], t: float) -> Vector2:
-	var n := points.size()
-	if n == 0:
-		return Vector2.ZERO
-	if n == 1:
-		return points[0]
-	var scaled := clampf(t, 0.0, 1.0) * float(n - 1)
-	var idx := mini(int(floor(scaled)), n - 2)
-	var u := scaled - float(idx)
-	var p0: Vector2 = points[maxi(idx - 1, 0)]
-	var p1: Vector2 = points[idx]
-	var p2: Vector2 = points[idx + 1]
-	var p3: Vector2 = points[mini(idx + 2, n - 1)]
-	var u2 := u * u
-	var u3 := u2 * u
-	return 0.5 * (2.0 * p1 + (-p0 + p2) * u \
-		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 \
-		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3)
-
-
-func _build_curve_river_path(start_cell: Vector2i, end_cell: Vector2i,
-		margin: int) -> Array[Vector2i]:
-	var start := Vector2(start_cell)
-	var finish := Vector2(end_cell)
-	var delta := finish - start
-	if delta.length() < 1.0:
-		return []
-	var perp := Vector2(-delta.y, delta.x).normalized()
-	var count := _rng.randi_range(5, 8)
-	var max_off := minf(float(map_width), float(map_height)) \
-		* _rng.randf_range(0.18, 0.45)
-	var ctrl: Array[Vector2] = [start]
-	for i in range(1, count - 1):
-		var t := float(i) / float(count - 1)
-		var p := start + delta * t + perp * _rng.randf_range(-max_off, max_off)
-		p.x = clampf(p.x, float(margin), float(map_width - 1 - margin))
-		p.y = clampf(p.y, float(margin), float(map_height - 1 - margin))
-		ctrl.append(p)
-	ctrl.append(finish)
-
-	var samples := clampi(int(delta.length() * 5.0), 100, 600)
-	var path: Array[Vector2i] = [start_cell]
-	var prev := start_cell
-	for i in range(1, samples + 1):
-		var t := float(i) / float(samples)
-		var p := _sample_catmull2d(ctrl, t)
-		var cell := Vector2i(
-			clampi(roundi(p.x), margin, map_width - 1 - margin),
-			clampi(roundi(p.y), margin, map_height - 1 - margin))
-		while prev.x != cell.x:
-			prev.x += 1 if cell.x > prev.x else -1
-			path.append(prev)
-		while prev.y != cell.y:
-			prev.y += 1 if cell.y > prev.y else -1
-			path.append(prev)
-	while prev.x != end_cell.x:
-		prev.x += 1 if end_cell.x > prev.x else -1
-		path.append(prev)
-	while prev.y != end_cell.y:
-		prev.y += 1 if end_cell.y > prev.y else -1
-		path.append(prev)
-	return path
+## 把地图边缘上的出入水口夹到该边的中段，避免紧贴角落导致无法弯曲
+func _clamp_edge_cell_to_middle(cell: Vector2i, edge: int) -> Vector2i:
+	var middle_lo_x := int(map_width * 0.2)
+	var middle_hi_x := int(map_width * 0.8)
+	var middle_lo_y := int(map_height * 0.2)
+	var middle_hi_y := int(map_height * 0.8)
+	if edge == 0 or edge == 2:
+		return Vector2i(clampi(cell.x, middle_lo_x, middle_hi_x), cell.y)
+	return Vector2i(cell.x, clampi(cell.y, middle_lo_y, middle_hi_y))
 
 
 func _make_meander_crosses(count: int, cross_len: int, start_cross: int,
@@ -3003,26 +2877,67 @@ func _make_meander_crosses(count: int, cross_len: int, start_cross: int,
 	out.resize(count)
 	var lo := float(margin)
 	var hi := float(cross_len - 1 - margin)
-	var anchors: Array[Vector2] = [Vector2(0.0, float(start_cross))]
-	var swings := _rng.randi_range(3, 5)
-	var base_t := 1.0 / float(swings + 1)
-	var first_low := _rng.randf() < 0.5
-	# 整条河整体偏向一侧，避免左右镜像的对称 S 形
-	var side_bias := _rng.randf_range(-0.20, 0.20)
-	for i in range(1, swings + 1):
-		var t := clampf(float(i) * base_t
-			+ _rng.randf_range(-0.15, 0.15) * base_t, 0.06, 0.94)
-		var low := lo + (hi - lo) * clampf(
-			_rng.randf_range(0.02, 0.40) + side_bias, 0.01, 0.48)
-		var high := lo + (hi - lo) * clampf(
-			_rng.randf_range(0.60, 0.98) + side_bias, 0.52, 0.99)
-		var use_low := first_low if (i % 2) == 1 else not first_low
-		var cross := low if use_low else high
-		anchors.append(Vector2(t, cross))
-	anchors.append(Vector2(1.0, float(end_cross)))
+	var span := hi - lo
+	if span <= 2.0 or count < 3:
+		for i in count:
+			var t := float(i) / float(maxi(count - 1, 1))
+			out[i] = clampf(lerpf(float(start_cross), float(end_cross), t), lo, hi)
+		return out
+	# 三层不同波长的正弦叠加：大弯管走向，中弯和小弯让河岸连续起伏，
+	# 不会像折线那样一段直线接一个急拐角
+	var amp1 := span * _rng.randf_range(0.18, 0.28)
+	var freq1 := _rng.randf_range(1.2, 2.0)
+	var amp2 := span * _rng.randf_range(0.05, 0.10)
+	var freq2 := _rng.randf_range(3.2, 5.0)
+	var amp3 := span * _rng.randf_range(0.015, 0.03)
+	var freq3 := _rng.randf_range(8.0, 12.0)
+	var phase1 := _rng.randf_range(0.0, TAU)
+	var phase2 := _rng.randf_range(0.0, TAU)
+	var phase3 := _rng.randf_range(0.0, TAU)
+	# 顺流方向整体缓慢漂向一侧，避免左右镜像的对称 S 形
+	var drift := _rng.randf_range(-0.10, 0.10) * span
+	var bases := PackedFloat32Array()
+	var wiggles := PackedFloat32Array()
+	bases.resize(count)
+	wiggles.resize(count)
+	var base_min := lo
+	var base_max := lo
+	var up_need := 0.0
+	var down_need := 0.0
 	for i in count:
 		var t := float(i) / float(maxi(count - 1, 1))
-		out[i] = clampf(_sample_river_curve(anchors, t), lo, hi)
+		bases[i] = clampf(lerpf(float(start_cross), float(end_cross), t) + drift * t,
+			lo, hi)
+		base_min = minf(base_min, bases[i])
+		base_max = maxf(base_max, bases[i])
+		# 只在离两端很近的地方收拢振幅，整条河大部分河段都能自由弯曲
+		var envelope := clampf(t * 8.0, 0.0, 1.0) * clampf((1.0 - t) * 8.0, 0.0, 1.0)
+		wiggles[i] = (amp1 * sin(TAU * freq1 * t + phase1) \
+			+ amp2 * sin(TAU * freq2 * t + phase2) \
+			+ amp3 * sin(TAU * freq3 * t + phase3)) * envelope
+		up_need = maxf(up_need, wiggles[i])
+		down_need = maxf(down_need, -wiggles[i])
+	# 摆动幅度先收缩到地图边界内再叠加，避免被边界压出一段段直线河岸
+	var scale_up := 1.0
+	if up_need > 0.001:
+		scale_up = clampf((hi - base_max) / up_need, 0.05, 1.0)
+	var scale_down := 1.0
+	if down_need > 0.001:
+		scale_down = clampf((base_min - lo) / down_need, 0.05, 1.0)
+	for i in count:
+		out[i] = bases[i] + wiggles[i] * (scale_up if wiggles[i] > 0.0 else scale_down)
+	# 端点必须精确落在出发/到达格上，避免在边缘拐出一道折角
+	out[0] = clampf(float(start_cross), lo, hi)
+	out[count - 1] = clampf(float(end_cross), lo, hi)
+	# 平滑几遍，磨掉正弦采样的细微棱角
+	for _pass in 4:
+		var smoothed := PackedFloat32Array()
+		smoothed.resize(out.size())
+		smoothed[0] = out[0]
+		for i in range(1, out.size() - 1):
+			smoothed[i] = clampf((out[i - 1] + out[i] * 2.0 + out[i + 1]) * 0.25, lo, hi)
+		smoothed[out.size() - 1] = out[out.size() - 1]
+		out = smoothed
 	return out
 
 
@@ -3154,11 +3069,6 @@ func _river_line_ok(path: Array[Vector2i], allow_lakes: bool) -> bool:
 		if _castle_water_cells.has(c):
 			return false
 		if _is_dry_grass(c):
-			if _river_avoid_water:
-				for dx in range(-1, 2):
-					for dy in range(-1, 2):
-						if _water_cells.has(c + Vector2i(dx, dy)):
-							return false
 			continue
 		if allow_lakes and _water_cells.has(c):
 			continue
@@ -3179,6 +3089,9 @@ func _find_irregular_river_candidate(zones: Array,
 		var margin := 6
 		var start_cell := _random_edge_cell(start_edge, margin)
 		var end_cell := _random_edge_cell(end_edge, margin)
+		# 出入口限制在边的中段，给河流留出左右摆动的余量
+		start_cell = _clamp_edge_cell_to_middle(start_cell, start_edge)
+		end_cell = _clamp_edge_cell_to_middle(end_cell, end_edge)
 		if Vector2(start_cell).distance_to(Vector2(end_cell)) < min_span:
 			continue
 		var path := _build_meander_river_path(start_cell, end_cell, margin)
@@ -3186,12 +3099,12 @@ func _find_irregular_river_candidate(zones: Array,
 		if path.size() < 100 or path.size() < int(straight * 1.25) \
 				or path.size() > _max_river_candidate_len:
 			continue
-		var allow_lakes := not _river_avoid_water and attempt >= 160
-		if not _river_line_ok(path, allow_lakes):
+		if not _river_line_ok(path, true):
 			continue
 		var widths := _make_river_width_profile(path.size())
 		var fills := _river_fill_variable(path, widths, zones, protected)
-		if fills.size() < _target_river_area:
+		# 允许先细一点，选中后再沿河道补宽到目标面积
+		if fills.size() < int(_target_river_area * 0.55):
 			continue
 		var ratio := float(fills.size()) / float(maxi(path.size(), 1))
 		var score := absf(ratio - 4.8)
@@ -3212,8 +3125,10 @@ func _find_irregular_river_candidate(zones: Array,
 			var_path = path
 			var_score = score
 	if not var_fills.is_empty():
-		return {"fills": var_fills, "path": var_path,
-			"radius": 0, "raw": var_fills.size()}
+		var raw := var_fills.size()
+		var grown := _grow_river_along_path(var_fills, var_path,
+			_target_river_area, zones, protected)
+		return {"fills": grown, "path": var_path, "radius": 0, "raw": raw}
 
 	# 极端情况下退回固定宽度，保证仍有河
 	for radius_raw in [2, 3]:
@@ -3231,8 +3146,7 @@ func _find_irregular_river_candidate(zones: Array,
 			var path := _build_meander_river_path(start_cell, end_cell, margin)
 			if path.size() < 60 or path.size() > _max_river_candidate_len:
 				continue
-			var allow_lakes := not _river_avoid_water and attempt >= 90
-			if not _river_line_ok(path, allow_lakes):
+			if not _river_line_ok(path, true):
 				continue
 			var fills := _river_fill_cells(path, radius, zones, protected)
 			if fills.size() < _target_river_area:
@@ -3258,7 +3172,7 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 		_commit_river_path(line["fills"], line_path, int(line["radius"]),
 			int(line["raw"]))
 		return
-	var use_lake := not _river_avoid_water and not _lake_groups.is_empty() and _rng.randf() < 0.5
+	var use_lake := not _lake_groups.is_empty() and _rng.randf() < 0.5
 	var lake_cells: Array = []
 	if use_lake:
 		lake_cells = _lake_groups[_rng.randi_range(0, _lake_groups.size() - 1)]
@@ -3274,8 +3188,6 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 			if not lake_short.is_empty():
 				entries.append({"path": lake_short, "cl": cl})
 		for allow_raw in [false, true]:
-			if allow_raw and _river_avoid_water:
-				continue
 			var allow_water: bool = allow_raw
 			for vert_raw in [true, false]:
 				var vertical: bool = vert_raw
@@ -3307,8 +3219,6 @@ func _place_river(zones: Array, protected: Dictionary) -> void:
 			if not lake_path.is_empty():
 				dfs_entries.append({"path": lake_path, "cl": cl})
 		for allow_raw in [false, true]:
-			if allow_raw and _river_avoid_water:
-				continue
 			var allow_water: bool = allow_raw
 			for vert_raw in [true, false]:
 				var vertical: bool = vert_raw

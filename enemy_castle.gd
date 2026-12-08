@@ -5,9 +5,20 @@ extends "res://tower.gd"
 
 ## 占领小队里除了 1 个弓箭手，再配这么多剑士
 const CAPTURE_SWORDS := 2
+## 同一个敌军单位/建筑最多分配多少己方单位，避免全军挤在一个目标上
+const MAX_ATTACKERS_PER_UNIT := 3
+const MAX_ATTACKERS_PER_BUILDING := 4
+## 推进时的分工：攻城、袭扰玩家矿工、前哨驻扎各留多少人
+const SIEGE_SQUAD_SIZE := 3
+const RAID_SQUAD_SIZE := 2
+const HOLD_SQUAD_SIZE := 2
+## 前哨驻扎点离己方城堡的大致距离（找不到自家前哨矿时使用）
+const FORWARD_HOLD_DIST := 1200.0
 
-@export var max_units := 8
+## 矿工基础数量；实际目标会随自家半场金矿数和兵力成长动态提高
 @export var miner_target := 3
+## 动态扩矿的上限
+@export var max_miner_target := 9
 @export var decision_interval := 1.0
 ## 主动猎杀玩家矿工的搜索半径（发展型 AI 只在家门口还手）
 @export var miner_hunt_radius := 520.0
@@ -82,19 +93,52 @@ func _maybe_produce() -> void:
 	if team != 1 or is_producing():
 		return
 	var miners := _count_type("miner")
-	if miners < miner_target:
+	var desired_miners := _desired_miner_count(_player_base_position())
+	# 家门口有敌人时只保留基础矿工，把产能让给战斗单位
+	var threatened := _under_threat()
+	if miners < desired_miners and (not threatened or miners < miner_target):
 		if Economy.can_afford_team(team, int(UnitTypes.COSTS["miner"])):
 			ai_start_production("miner")
 			return
 		if miners == 0:
 			return
-	var combat := _count_team_units() - miners
-	if combat >= max_units:
-		return
+	# 兵力不设硬上限，经济能养多少就出多少
 	# 只做当前想要的兵种；买不起就攒钱，避免破坏 2 近战 : 1 远程的比例
 	var preferred := _choose_combat_type()
 	if Economy.can_afford_team(team, int(UnitTypes.COSTS[preferred])):
 		ai_start_production(preferred)
+
+
+## 动态矿工目标：自家半场金矿越多越值得扩矿，
+## 但扩矿速度跟着兵力走，避免前期把金币全砸进矿工、家里没兵
+func _desired_miner_count(player_base: Vector2) -> int:
+	var own_mines := 0
+	for node in get_tree().get_nodes_in_group("gold_mines"):
+		if node is Node2D and not _is_player_side_mine(node as Node2D, player_base):
+			own_mines += 1
+	var by_mines := miner_target + own_mines / 3
+	var by_army := miner_target + _count_combat_units() / 2 + 1
+	return clampi(mini(by_mines, by_army), miner_target, max_miner_target)
+
+
+## 敌方战斗单位是否已经压到自家矿工或老家附近
+func _under_threat() -> bool:
+	var mine_list: Array[Node2D] = []
+	for unit in get_tree().get_nodes_in_group("units"):
+		if unit is Node2D and _same_team(unit) and bool(unit.get("can_mine")):
+			mine_list.append(unit)
+	for node in get_tree().get_nodes_in_group("units"):
+		if not (node is Node2D) or _same_team(node):
+			continue
+		if not node.has_method("can_attack") or not bool(node.call("can_attack")):
+			continue
+		var other := node as Node2D
+		if other.global_position.distance_to(global_position) <= defend_radius:
+			return true
+		for miner in mine_list:
+			if other.global_position.distance_to(miner.global_position) <= defend_radius:
+				return true
+	return false
 
 
 ## 近战/远程选择：先保证 2:1 的前排比例，再根据玩家阵容反制
@@ -237,6 +281,9 @@ func _assign_combat() -> void:
 		_maybe_send_raid(units)
 		_maybe_call_help(units)
 	var guards_assigned := 0
+	var siege_assigned := 0
+	var raider_assigned := 0
+	var holder_assigned := 0
 	for unit in units:
 		if not (unit is Node2D) or not _same_team(unit):
 			continue
@@ -258,19 +305,40 @@ func _assign_combat() -> void:
 			if capture_need > 0 and wanted != "" and unit_type != wanted:
 				# 占领队伍还缺指定兵种：先留着待命，别把剑士全派去拆主塔
 				continue
-			if not tower_broken and unit.call("attack", capture_tower, true):
+			# 拆中立塔也限制人数，别全军围着同一座塔
+			if not tower_broken \
+					and _assigned_attackers(capture_tower) < MAX_ATTACKERS_PER_BUILDING \
+					and unit.call("attack", capture_tower, true):
 				continue
-		# 推进中的部队也会尝试直接进攻玩家主塔
+		# 推进中的部队拆成几路：攻城、切矿、前哨驻扎，其余回集结点
 		if pushing:
-			var home := _player_home_tower()
-			if home != null and unit.call("attack", home, true):
+			if siege_assigned < SIEGE_SQUAD_SIZE:
+				var home := _player_home_tower()
+				if home != null and unit.call("attack", home, true):
+					siege_assigned += 1
+					continue
+			if raider_assigned < RAID_SQUAD_SIZE:
+				var hunted := _nearest_player_miner(unit.global_position)
+				if hunted != null and unit.call("attack", hunted, true):
+					raider_assigned += 1
+					continue
+				var raid_dest := _raid_point(unit)
+				if raid_dest != Vector2.ZERO \
+						and unit.global_position.distance_to(raid_dest) > raid_reach:
+					unit.call("move_to", raid_dest)
+					raider_assigned += 1
+					continue
+			if holder_assigned < HOLD_SQUAD_SIZE:
+				var hold_dest := _forward_hold_point(holder_assigned)
+				holder_assigned += 1
+				if unit.global_position.distance_to(hold_dest) > raid_reach:
+					unit.call("move_to", hold_dest)
 				continue
-			var raid_dest := _raid_point(unit)
-			if raid_dest != Vector2.ZERO \
-					and unit.global_position.distance_to(raid_dest) > raid_reach:
-				unit.call("move_to", raid_dest)
+			var rally := _rally_point()
+			if unit.global_position.distance_to(rally) > raid_reach:
+				unit.call("move_to", rally)
 			continue
-		# 不推进时分出几个兵守在自家矿工附近，其余在城堡门口集结
+		# 不推进时分出几个兵守在自家矿工附近，再派几个去前哨，其余在城堡门口集结
 		if guards_assigned < miner_guard_size:
 			var guard_dest := _guard_point(unit, my_miners, guards_assigned)
 			if guard_dest != Vector2.ZERO:
@@ -278,9 +346,26 @@ func _assign_combat() -> void:
 				if unit.global_position.distance_to(guard_dest) > raid_reach:
 					unit.call("move_to", guard_dest)
 				continue
+		if holder_assigned < HOLD_SQUAD_SIZE:
+			var hold_dest := _forward_hold_point(holder_assigned)
+			holder_assigned += 1
+			if unit.global_position.distance_to(hold_dest) > raid_reach:
+				unit.call("move_to", hold_dest)
+			continue
 		var rally := _rally_point()
 		if unit.global_position.distance_to(rally) > raid_reach:
 			unit.call("move_to", rally)
+
+
+## 已经有多少己方单位在打这个目标（按单位当前的攻击目标统计）
+func _assigned_attackers(target: Node) -> int:
+	var n := 0
+	for unit in get_tree().get_nodes_in_group("units"):
+		if not (unit is Node2D) or unit == target or not _same_team(unit):
+			continue
+		if unit.get("_attack_target") == target:
+			n += 1
+	return n
 
 
 ## 离城堡最近的中立塔楼：没拆掉的派兵去拆，废墟派兵去占领
@@ -422,6 +507,8 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 	for other in get_tree().get_nodes_in_group("units"):
 		if not _is_enemy(unit, other):
 			continue
+		if _target_saturated(other):
+			continue
 		var other_pos: Vector2 = (other as Node2D).global_position
 		for miner in my_miners:
 			if other_pos.distance_to(miner.global_position) <= defend_radius:
@@ -436,6 +523,8 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 	for other in get_tree().get_nodes_in_group("units"):
 		if not _is_enemy(unit, other) or not bool(other.get("can_mine")):
 			continue
+		if _target_saturated(other):
+			continue
 		var d: float = unit.global_position.distance_to((other as Node2D).global_position)
 		if d <= miner_hunt_radius and d < best_dist:
 			best = other as Node2D
@@ -445,6 +534,8 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 	var best_score := INF
 	for other in get_tree().get_nodes_in_group("units"):
 		if not _is_enemy(unit, other):
+			continue
+		if _target_saturated(other):
 			continue
 		var d: float = unit.global_position.distance_to((other as Node2D).global_position)
 		if d > engage_radius:
@@ -461,6 +552,8 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 		var bt = node.get("team")
 		if bt == null or int(bt) < 0 or int(bt) == team:
 			continue
+		if _target_saturated(node, true):
+			continue
 		var d: float = unit.global_position.distance_to((node as Node2D).global_position)
 		if d > engage_radius:
 			continue
@@ -469,6 +562,12 @@ func _pick_target(unit, my_miners: Array) -> Node2D:
 			best = node as Node2D
 			best_score = score
 	return best
+
+
+## 目标上已经挤了太多己方单位就不再往上加人
+func _target_saturated(target: Node, building := false) -> bool:
+	var cap := MAX_ATTACKERS_PER_BUILDING if building else MAX_ATTACKERS_PER_UNIT
+	return _assigned_attackers(target) >= cap
 
 
 func _hp_ratio(unit: Node) -> float:
@@ -609,6 +708,30 @@ func _nearest_player_miner(from: Vector2) -> Node2D:
 	return best
 
 
+## 前哨驻扎点：优先停在自家半场最靠前的金矿附近，多个单位左右错开
+func _forward_hold_point(slot: int) -> Vector2:
+	var player_base := _player_base_position()
+	var dir := player_base - global_position
+	if dir.length() < 1.0:
+		dir = Vector2.LEFT
+	dir = dir.normalized()
+	var anchor := global_position + dir * FORWARD_HOLD_DIST
+	var best_dist := INF
+	for node in get_tree().get_nodes_in_group("gold_mines"):
+		if not (node is Node2D):
+			continue
+		var mine := node as Node2D
+		if _is_player_side_mine(mine, player_base):
+			continue
+		var d := mine.global_position.distance_to(player_base)
+		if d < best_dist:
+			best_dist = d
+			anchor = mine.global_position
+	var side := Vector2(-dir.y, dir.x)
+	var offset := (float(slot) - float(HOLD_SQUAD_SIZE - 1) * 0.5) * 90.0
+	return anchor + side * offset
+
+
 ## 护卫点：离玩家半场最近的自家矿工外侧，多个护卫左右错开
 func _guard_point(_unit, my_miners: Array, slot: int) -> Vector2:
 	var player_base := _player_base_position()
@@ -675,14 +798,5 @@ func _count_type_for(team_id: int, unit_type: String) -> int:
 		if t == null or int(t) != team_id:
 			continue
 		if String(unit.get("unit_type")) == unit_type:
-			n += 1
-	return n
-
-
-func _count_team_units() -> int:
-	var n := 0
-	for unit in get_tree().get_nodes_in_group("units"):
-		var t = unit.get("team")
-		if t != null and int(t) == team:
 			n += 1
 	return n

@@ -408,6 +408,46 @@ func is_water(pos: Vector2) -> bool:
 	return _water_cells.has(_world_cell(pos))
 
 
+## 离指定位置最近的干燥可站立点；不在水里时原样返回
+func nearest_dry_point(pos: Vector2, max_radius := 10) -> Vector2:
+	if not _built or _ground == null:
+		return pos
+	var origin := _world_cell(pos)
+	if not _water_cells.has(origin):
+		return pos
+	var origin_id = _id_by_cell.get(origin)
+	if origin_id == null:
+		return pos
+	for r in range(1, max_radius + 1):
+		var best := Vector2i(-1, -1)
+		var best_dist := INF
+		for dx in range(-r, r + 1):
+			for dy in range(-r, r + 1):
+				if maxi(absi(dx), absi(dy)) != r:
+					continue
+				var c := origin + Vector2i(dx, dy)
+				if _water_cells.has(c):
+					continue
+				if _is_high(c) != _is_high(origin):
+					continue
+				var id = _id_by_cell.get(c)
+				if id == null or _astar.is_point_disabled(id):
+					continue
+				var p := _cell_world(c)
+				if _in_blocked_rect(p):
+					continue
+				# 只选真正走得过去的岸，避免指到被石头/高台隔开的干地
+				if _astar.get_id_path(origin_id, id).is_empty():
+					continue
+				var d := p.distance_squared_to(pos)
+				if d < best_dist:
+					best_dist = d
+					best = c
+		if best.x >= 0:
+			return _cell_world(best)
+	return pos
+
+
 ## 世界坐标是否在普通草地/高台草地上；楼梯、水面和障碍格不算
 func is_grass(pos: Vector2) -> bool:
 	if _ground == null:
