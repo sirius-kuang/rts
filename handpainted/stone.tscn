@@ -1,0 +1,19 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://handpainted/stone.gd" id="1_stone"]
+[ext_resource type="Texture2D" path="res://graphics/decorations/rocks/Rock1.png" id="2_tex"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_stone"]
+size = Vector2(40, 28)
+
+[node name="Stone" type="StaticBody2D" unique_id=525163740]
+collision_layer = 32
+collision_mask = 0
+script = ExtResource("1_stone")
+
+[node name="Sprite2D" type="Sprite2D" parent="." unique_id=1277448589]
+texture = ExtResource("2_tex")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1328197998]
+position = Vector2(0, 5)
+shape = SubResource("RectangleShape2D_stone")

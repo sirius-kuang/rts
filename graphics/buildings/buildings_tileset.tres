@@ -1,0 +1,19 @@
+[gd_resource type="TileSet" format=3]
+
+[ext_resource type="Texture2D" path="res://graphics/buildings/Tower.png" id="1_tower"]
+[ext_resource type="Texture2D" path="res://graphics/buildings/EnemyTower.png" id="2_castle"]
+
+[sub_resource type="TileSetAtlasSource" id="src_tower"]
+texture = ExtResource("1_tower")
+texture_region_size = Vector2i(128, 256)
+0:0/0 = 0
+
+[sub_resource type="TileSetAtlasSource" id="src_castle"]
+texture = ExtResource("2_castle")
+texture_region_size = Vector2i(128, 256)
+0:0/0 = 0
+
+[resource]
+tile_size = Vector2i(128, 256)
+sources/0 = SubResource("src_tower")
+sources/1 = SubResource("src_castle")
