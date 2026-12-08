@@ -17,6 +17,16 @@ signal production_finished(unit: Node2D, unit_type: String)
 var hp := 0.0
 ## 这座塔在 Economy 里的收入登记键
 var _income_key := ""
+
+@onready var _health_bar = get_node_or_null("HealthBar")
+
+## 血量归零后进入无主状态，等任意一方来占领
+var _depleted := false
+var _capture_progress := 0.0
+## 占领判定半径（像素）
+@export var capture_radius := 150.0
+## 占领所需秒数
+@export var capture_time := 5.0
 ## 塔满时产出的单位先在门口待命，等有空位再进塔
 var _pending_unit: Node2D = null
 ## 塔底入口相对塔原点的偏移（要能让碰撞圆完全避开塔身）
@@ -73,28 +83,93 @@ func _ready() -> void:
 
 ## 受到攻击：把驻军全部放出来迎击
 func take_damage(amount: float) -> void:
-	if hp <= 0.0:
+	if _depleted or hp <= 0.0:
 		return
 	hp -= amount
+	_update_health_bar()
 	release_all()
 	if hp <= 0.0:
-		_die()
+		_become_neutral()
 
 
-func _die() -> void:
+func _update_health_bar() -> void:
+	if _health_bar != null:
+		_health_bar.set_health(hp, max_hp)
+
+
+## 血量归零：不摧毁，变成无主塔，等任意一方来占领
+func _become_neutral() -> void:
+	hp = 0.0
+	_depleted = true
+	_capture_progress = 0.0
 	Economy.clear_income(team, _income_key)
+	team = -1
+	remove_from_group("player_tower")
 	remove_from_group("units")
 	remove_from_group("garrisonable")
-	remove_from_group("blocking_building")
-	# 塔没了，寻路要立刻放开它占的格子
+	release_all()
+	if _health_bar != null:
+		_health_bar.set_ratio(0.0)
+
+
+## 无主状态下推进占领进度（没人占时暂停，不回退）
+func _tick_capture(delta: float) -> void:
+	var who := _capturing_team()
+	if who < 0:
+		return
+	_capture_progress = minf(_capture_progress + delta / maxf(capture_time, 0.1), 1.0)
+	if _health_bar != null:
+		_health_bar.set_ratio(_capture_progress)
+	if _capture_progress >= 1.0:
+		_complete_capture(who)
+
+
+## 范围内正在占领的单位属于哪个阵营；没人返回 -1
+func _capturing_team() -> int:
+	for u in get_tree().get_nodes_in_group("units"):
+		if not (u is Node2D):
+			continue
+		if u.is_in_group("blocking_building"):
+			continue
+		var t = u.get("team")
+		if t == null:
+			continue
+		var ti := int(t)
+		if ti < 0:
+			continue
+		if global_position.distance_to((u as Node2D).global_position) <= capture_radius:
+			return ti
+	return -1
+
+
+## 占领完成：who == 0 变回我方塔，否则替换成敌方塔
+func _complete_capture(who: int) -> void:
+	_depleted = false
+	_capture_progress = 0.0
+	hp = max_hp
+	team = who
+	add_to_group("units")
+	add_to_group("garrisonable")
+	_update_health_bar()
+
+	if who == 0:
+		add_to_group("player_tower")
+		_income_key = "tower_%d" % get_instance_id()
+		Economy.set_income(0, _income_key, gold_per_second)
+		_rebuild_icons()
+	else:
+		var scene: PackedScene = load("res://enemy_castle.tscn")
+		if scene != null:
+			var enemy: Node2D = scene.instantiate()
+			enemy.global_position = global_position
+			get_parent().add_child(enemy)
+
 	var pf := get_tree().get_first_node_in_group("pathfinder")
 	if pf != null and pf.has_method("rebuild"):
 		pf.rebuild()
-	for u in units:
-		if is_instance_valid(u):
-			u.queue_free()
-	units.clear()
-	queue_free()
+
+	if who != 0:
+		call_deferred("queue_free")
 
 
 func is_full() -> bool:
@@ -357,6 +432,11 @@ func _start_next() -> void:
 
 
 func _process(delta: float) -> void:
+	# 无主状态：只推进占领进度
+	if _depleted:
+		_tick_capture(delta)
+		return
+
 	if _production_type != "":
 		_produce_left -= delta
 		production_progress.emit(production_ratio())

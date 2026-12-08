@@ -22,6 +22,8 @@ enum Mode { DORMANT, GARRISON, RAIDER }
 @export var raid_speed_scale := 1.0
 ## 每次派出去的兵种。主塔配成剑士 + 弓箭手小队
 @export var raid_squad: Array[String] = ["sword"]
+## 这一批突袭兵全部阵亡后，隔多少秒才补下一批
+@export var respawn_delay := 15.0
 ## 打开后会在输出面板打印每座塔的驻军/派兵决策
 @export var debug_raid := false
 @export var entrance_offset := Vector2(0, 160)
@@ -151,7 +153,7 @@ func _tick_raider(delta: float) -> void:
 
 	_train_timer -= delta
 	if _train_timer <= 0.0:
-		_train_timer = train_interval / maxf(raid_speed_scale, 0.1)
+		_train_timer = respawn_delay / maxf(raid_speed_scale, 0.1)
 		_debug_log("send squad x%d" % raid_squad.size())
 		_send_squad()
 
